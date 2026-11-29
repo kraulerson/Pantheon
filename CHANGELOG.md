@@ -19,6 +19,16 @@ for handoff clarity. Categories are ordered by impact severity.
 
 ## [Unreleased]
 
+<!-- BUGS #89: the admin unit is ordered after Docker on the VM (Karl A2, 2026-11-28) -->
+
+### Infrastructure
+- 2026-11-28 **The admin service on VM 1093 now starts after Docker (BUGS #89, live half).** The service listens on
+  Docker's bridge address, and at the boots of 2026-11-14 and 2026-11-28 its first start failed with
+  `listen EADDRNOTAVAIL 172.17.0.1:8088` and was restarted 3 s later. The VM's unit got a drop-in,
+  `20-after-docker.conf` (`After=docker.service`), and a `daemon-reload`; the service was not restarted and the
+  product is unchanged. Not yet proven by a reboot. The same line in `deploy/systemd/pantheon-admin.service` is owed
+  in UAT-7's remediation step, and the BUGS row stays Open until then.
+
 <!-- A date-dependent test turned CI red on 2026-11-24 -->
 
 ### Fixed
