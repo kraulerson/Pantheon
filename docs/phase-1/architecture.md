@@ -167,47 +167,8 @@ Carried-in hardening (binding, from `REQUIREMENTS-SOURCE.md §6` and the § RESU
 
 ### 2.3 Data-flow diagram
 
-```mermaid
-flowchart TD
-    OP[Operator - single user, tailnet, colorblind-safe UI]
-    OP -->|authenticated UI session #9| LC[LibreChat UI<br/>auth, tabs #2, Meilisearch search #4, Agents]
-
-    LC -->|OpenAI-compatible chat completion<br/>baseURL = control-plane, identity header| CP
-
-    subgraph CP[Control-plane - BUILD, Fastify 5]
-        PRE[Pre-processor / proxy]
-        GR[Grounding engine<br/>assemble + tag trusted:false #13]
-        TA[Taint engine<br/>taint-by-presence #14c]
-        INSP[Inspector payload<br/>label/icon/position, never color CC1]
-        REG[Identity + backend-binding registry #14a]
-        ADM[Peta admin driver #11<br/>identity = Peta user, dangerLevel:2]
-        PRE --> GR --> TA --> INSP
-    end
-
-    GR <-->|read: persona, qdrant hits, mailbox, cross-session search<br/>all tagged trusted:false| PETA
-    PRE -->|grounded prompt -> model| BK
-    BK[Model backends<br/>Alden-1 OpenAI-compat / Claude] -->|completion + tool calls| PRE
-    PRE -->|tool calls only via gateway| PETA
-
-    subgraph PETA[Peta Gateway - ADOPT hardened: non-root, no docker.sock, HTTP-only]
-        AUTHZ[Per-tool authz at call time #10<br/>AUTHORITATIVE BOUNDARY]
-        GATE[Write-approval gate dangerLevel:2 #14c<br/>durable, shows tool+args/diff]
-        VAULT[Vault: credential custody + HMAC sign-on-behalf #14b<br/>key NEVER in session context]
-        AUTHZ --> GATE --> VAULT
-    end
-
-    GATE -.->|out-of-band approval| DESK[Peta Desk / Socket.IO<br/>tailnet, label-based approve/deny]
-    DESK -.->|approve = sign+commit / deny = no write| GATE
-
-    VAULT -->|read frictionless / write only after approval, signed| DOWN
-    subgraph DOWN[Downstreams - remote HTTP only]
-        BRIDGE[Alden Bridge MCP<br/>mailbox/memory/converse #6 #7]
-        QD[Qdrant per-identity collections]
-        GITEA[Gitea per-identity repos]
-        OBS[Obsidian/filesystem MCP server #8<br/>BUILD, write tools dangerLevel:2]
-    end
-    ADM -->|admin REST API| PETA
-```
+![Pantheon phase 1 data-flow diagram, from operator through services](diagrams/architecture-1.svg)
+<sub>Diagram source: [diagrams/architecture-1.mmd](diagrams/architecture-1.mmd), regenerate with scripts/render-diagrams.sh</sub>
 
 **Flow in words:** Operator authenticates in LibreChat (#9; no session/identity leaked while logged out). Opening a session resolves identity→backend binding (#14a) and mints a per-identity Peta token. Each message is sent by LibreChat to the **control-plane as an OpenAI-compatible endpoint**; the control-plane assembles grounding (tagging all recalled content `trusted:false`), computes taint-by-presence, exposes the inspectable prompt, then forwards to the bound model backend. Any tool call the model emits goes **only through Peta**, which authorizes per-tool at call time (injection containment), and for any `dangerLevel:2` write holds the call at a durable, inspectable out-of-band approval gate; on approval the gateway signs with the identity's vault key (never in session context) and commits. Reads are frictionless; every write passes the gate.
 
