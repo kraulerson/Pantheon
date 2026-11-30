@@ -1,0 +1,21 @@
+{
+  "theme": "base",
+  "look": "classic",
+  "htmlLabels": false,
+  "handDrawnSeed": 1,
+  "flowchart": {
+    "useMaxWidth": false
+  },
+  "sequence": {
+    "useMaxWidth": false
+  },
+  "themeVariables": {
+    "primaryColor": "#eeeeee",
+    "primaryTextColor": "#000000",
+    "primaryBorderColor": "#333333",
+    "lineColor": "#333333",
+    "clusterBkg": "#fafafa",
+    "clusterBorder": "#333333",
+    "edgeLabelBackground": "#ffffff"
+  }
+}
