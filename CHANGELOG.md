@@ -29,6 +29,12 @@ for handoff clarity. Categories are ordered by impact severity.
   `ws` 8.21.0 → 8.23.1, `cross-spawn` 7.0.6 → 7.1.2 and `minimatch` 11.0.9 → 11.0.11; `package.json` is unchanged
   in both services and `npm audit` reports 0. Not yet deployed: VM 1093 keeps build `4b2b114` until the UAT-7 run
   is done. The floors test for these three ranges is owed in UAT-7's remediation step.
+- 2026-12-07 **`@fastify/websocket` 11.2.0 → 11.3.8, so the terminal tests pass with the new `ws` (BUGS #92).** CI run
+  47907591268 failed 33 terminal WebSocket tests with `Unexpected server response: 400`: the plugin's test helper
+  `injectWS` sent the WebSocket version header as a number, which `ws` 8.23.1 refuses. Real browsers and clients
+  send text and were not affected. 11.3.8 sends text; it also routes socket errors through the plugin's error
+  handler and removes its upgrade listener in a `preClose` hook. The first fix had been checked against a stale
+  local install that still held `ws` 8.21.0; this one was checked after `npm ci` (1572 tests passed).
 
 <!-- BUGS #89: the admin unit is ordered after Docker on the VM (Karl A2, 2026-11-28) -->
 
