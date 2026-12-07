@@ -19,6 +19,17 @@ for handoff clarity. Categories are ordered by impact severity.
 
 ## [Unreleased]
 
+<!-- BUGS #92: three advisories published after 2026-11-30 turned the dependency audit red (Karl A1, 2026-12-07) -->
+
+### Security
+- 2026-12-07 **Three flagged packages are updated in both lockfiles (BUGS #92).** CI run 47557897526 failed only at
+  the dependency audit, on advisories published after the last passing run: `ws` (high, memory exhaustion through
+  pong replies; production, the terminal WebSocket), `cross-spawn` (critical, three Windows-only injection
+  advisories; production and development) and `minimatch` (low; development only). A plain `npm audit fix` moves
+  `ws` 8.21.0 → 8.23.1, `cross-spawn` 7.0.6 → 7.1.2 and `minimatch` 11.0.9 → 11.0.11; `package.json` is unchanged
+  in both services and `npm audit` reports 0. Not yet deployed: VM 1093 keeps build `4b2b114` until the UAT-7 run
+  is done. The floors test for these three ranges is owed in UAT-7's remediation step.
+
 <!-- BUGS #89: the admin unit is ordered after Docker on the VM (Karl A2, 2026-11-28) -->
 
 ### Infrastructure
