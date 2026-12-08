@@ -165,8 +165,8 @@ function fakeMachine(file: Buffer, over: FakeMachineOptions = {}): Exec & { read
   const exec: Exec = (target, handle, command, opts) => {
     calls.push({ target, handle, command, opts });
     if (over.reject === true) return Promise.reject(new SshConnectionError(`SSH connection to ${target.logicalName} (${target.user}@${target.host}) failed`));
-    if (command.includes("tmux load-buffer")) {
-      // The deliver script is the one console command that writes to tmux (deliver-command.ts).
+    if (command.includes("PANTHEON_DELIVER:")) {
+      // The deliver script is the one console command that writes to tmux (deliver-command.ts); its record prefix names it.
       const d = over.deliver ?? {};
       const settle = (): Promise<RemoteCommandResult> =>
         d.reject !== undefined ? Promise.reject(d.reject) : Promise.resolve({ code: d.code ?? 0, stdout: d.stdout ?? deliverRecord("sent"), stderr: "" });
@@ -565,6 +565,8 @@ const MSG_MENU_VISIBLE = "This session is showing a prompt — open its Claude s
 const MSG_FAILED = "Send failed — the text is still in the box";
 const MSG_UNRESOLVED = "A send with this key did not finish — check the session before retrying";
 const MSG_COPY_MODE = "the session is in copy mode — press q in the Claude session, then Submit again";
+const MSG_INPUT_EMPTY = "nothing to accept — nothing is typed in the session's input line, so Enter was not sent";
+const MSG_INPUT_HOLDS_TEXT = "not sent — the session's input line already holds text. Look at the Claude session, then clear it there or use Send Enter only";
 const MSG_UNCONFIRMED = "Could not confirm the send — check the Claude session before sending again";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** What a log line carries for the operator session behind a cookie header: the hash, never the id (C2). */
@@ -760,6 +762,72 @@ describe("POST /console/api/cards/:id/submit", () => {
     expect(made.store.getCard(card.id)).toMatchObject({ answeredAt: null, needsYou: true });
     const again = await submit({ text: TEXT, key });
     expect(again.json()).toEqual(body);
+    expect(made.exec.calls).toHaveLength(1);
+  });
+
+  it("BUGS #98: an input line that already holds text is refused with its own words, nothing is pasted, and a replay says the same", async () => {
+    const exec = fakeMachine(FILE, { deliver: { stdout: deliverRecord("refused_menu_visible", "idle", "input line holds text", "01ba4719c80b6fe9", "") } });
+    const { made, card, submit } = await elevated({ exec });
+    const key = randomUUID();
+    const res = await submit({ text: TEXT, key });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as OutcomeBody;
+    expect(body).toEqual({ outcome: "refused_menu_visible", at: expect.stringMatching(ISO_RE) as string, message: MSG_INPUT_HOLDS_TEXT });
+    expect(made.store.findSubmitResult(key)).toMatchObject({ outcome: "refused_menu_visible", reason: "input line holds text" });
+    expect(made.store.getCard(card.id)).toMatchObject({ answeredAt: null, needsYou: true });
+    expect((await submit({ text: TEXT, key })).json()).toEqual(body);
+    expect(made.exec.calls).toHaveLength(1);
+  });
+
+  it("BUGS #98: { enter: true } dials an Enter-only command, audited as such, and answers like a send", async () => {
+    const { made, card, submit } = await elevated();
+    const key = randomUUID();
+    const res = await submit({ enter: true, key });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ outcome: "sent" });
+    expect(made.exec.calls).toHaveLength(1);
+    const command = made.exec.calls[0]!.command;
+    expect(command).toContain("tmux send-keys -t");
+    expect(command).not.toContain("load-buffer");
+    expect(command).not.toContain("paste-buffer");
+    const rows = made.store.listSubmitLog(card.id);
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r) => r.rowKind === "attempted")).toMatchObject({ textMasked: "[Enter only]" });
+    expect(rows.find((r) => r.rowKind === "result")).toMatchObject({ outcome: "sent" });
+  });
+
+  it("BUGS #98 (review R1-3): Enter only onto an empty input line is refused in its own words and the card is not marked answered", async () => {
+    const exec = fakeMachine(FILE, { deliver: { stdout: deliverRecord("refused_menu_visible", "idle", "input line is empty", "01ba4719c80b6fe9", "") } });
+    const { made, card, submit } = await elevated({ exec });
+    const res = await submit({ enter: true, key: randomUUID() });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ outcome: "refused_menu_visible", at: expect.stringMatching(ISO_RE) as string, message: MSG_INPUT_EMPTY });
+    expect(made.store.getCard(card.id)).toMatchObject({ answeredAt: null, needsYou: true });
+  });
+
+  it("BUGS #98: Enter only is its own request: text beside it is refused, and empty text without it stays refused (ruling T6-1)", async () => {
+    const { made, submit } = await elevated();
+    for (const [payload, error] of [
+      [{ enter: true, text: "A1", key: randomUUID() }, "enter_with_text"],
+      [{ enter: "yes", key: randomUUID() }, "not_text"],
+      [{ text: "", key: randomUUID() }, "empty"],
+      [{ enter: false, text: "", key: randomUUID() }, "empty"]
+    ] as const) {
+      const res = await submit(payload);
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+      expect(res.json()).toEqual({ error });
+    }
+    expect(made.exec.calls).toHaveLength(0);
+  });
+
+  it("BUGS #98: a key that carried a reply cannot be reused for Enter only while that send is in flight", async () => {
+    const exec = fakeMachine(FILE, { deliver: { delayMs: 50 } });
+    const { made, submit } = await elevated({ exec });
+    const key = randomUUID();
+    const [first, second] = await Promise.all([submit({ text: TEXT, key }), submit({ enter: true, key })]);
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(400);
+    expect(second.json()).toEqual({ error: "invalid_key" });
     expect(made.exec.calls).toHaveLength(1);
   });
 

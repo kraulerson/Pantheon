@@ -6,10 +6,21 @@
  * exists; the parser's `detail` is first-party text, never stderr or raw machine output.
  */
 
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { DELIVER_SENTINEL, buildDeliverCommand, parseDeliverOutput, type DeliverPlan } from "../src/console/deliver-command.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import {
+  DELIVER_SENTINEL,
+  INPUT_LINE_EMPTY,
+  INPUT_LINE_HOLDS_TEXT,
+  INPUT_LINE_TEXT_SH,
+  buildDeliverCommand,
+  parseDeliverOutput,
+  type DeliverPlan
+} from "../src/console/deliver-command.js";
 import { MENU_ANCHORS } from "../src/console/menu-fixtures.js";
 import { ProbeError, mintScript } from "../src/console/probe-command.js";
 import { SUBMIT_MAX_BYTES } from "../src/console/submit.js";
@@ -205,9 +216,12 @@ describe("buildDeliverCommand", () => {
     // An invocation starts a line or follows `{ `, `| `, `; `, `&& `, `|| ` or `$(`; the `command -v tmux` guard
     // and the first-party detail strings ("tmux step N") mention tmux without invoking it.
     const tmuxVerbs = [...scanned.matchAll(/(?:^|[{|;&] |\$\()tmux ([a-z-]+)/gm)].map((m) => m[1]);
-    expect(tmuxVerbs).toHaveLength(7);
+    expect(tmuxVerbs).toHaveLength(8);
     expect(new Set(tmuxVerbs)).toEqual(new Set(["display-message", "capture-pane", "load-buffer", "delete-buffer", "paste-buffer", "send-keys"]));
-    expect((scanned.match(/\btmux\b/g) ?? []).length).toBe(7 + 2 + 3); // 7 invocations (two display-message reads), the guard line (2), the three details
+    // 8 invocations (two display-message reads; two capture-pane lines: the plain one inside capture(), called before
+    // and after, and the coloured read of the input line (BUGS #98); load, paste, delete, send), the guard line (2),
+    // the three details
+    expect((scanned.match(/\btmux\b/g) ?? []).length).toBe(8 + 2 + 3);
     // The only key ever sent is Enter; the text itself reaches tmux through load-buffer's stdin.
     expect(scanned.match(/send-keys[^\n]*/g)).toEqual(["send-keys -t '%12' Enter || result failed \"tmux step 3\""]);
     // delete-buffer names the plan's buffer only and runs only when the paste failed.
@@ -339,5 +353,154 @@ describe("parseDeliverOutput", () => {
     expect(report).toEqual({ outcome: "sent", statusAtSend: "idle", detail: "", tailHashBefore: "01ba4719c80b6fe9", tailHashAfter: "f09071c01900fe47" });
     // The pane changed between the two captures: cat echoed the pasted text.
     expect(report.tailHashBefore).not.toBe(report.tailHashAfter);
+  });
+});
+
+// BUGS #98 (Karl, UAT-7 scenario 10): a reply sent from the console was added to text already sitting in Claude's
+// input line, so "A1" arrived as "A1A1". Reproduced 2026-12-07 in a throwaway Claude session with the script's own
+// three tmux steps: "B1" typed in the input line, "B1" delivered, "B1B1" received. EMPTY_WITH_HINT, EMPTY and TYPED
+// are that session's input line as `tmux capture-pane -e` printed it (Claude Code 2.1.339, tmux 3.6a); the rows
+// with a grey completion and with coloured text are constructed.
+describe("the input line is read before a paste (BUGS #98)", () => {
+  const ESC = "\u001b";
+  const NBSP = "\u00a0";
+  const RULE = "─".repeat(40);
+  const EMPTY_WITH_HINT = `${ESC}[39m❯${NBSP}${ESC}[2mTry "write a test for <filepath>"`; // an empty input line shows a grey hint
+  const EMPTY = `${ESC}[39m❯${NBSP}`;
+  const TYPED = `${ESC}[39m❯${NBSP}B1                               `;
+  /** A pane tail: some transcript, the input box, the status rows under it. */
+  const pane = (inputRows: string): string => ["● Pick one: A1 (yes) or A2 (no).", "", RULE, inputRows, RULE, "  Haiku 5.5 | ctx [..........] 5% ok", "  ⏵⏵ auto mode on"].join("\n");
+  /** Run the script's own shell function under /bin/sh, as the machine would. */
+  const typedText = (tail: string): string =>
+    execFileSync("/bin/sh", ["-c", `${INPUT_LINE_TEXT_SH}\ntail_e=$(cat)\ninput_line_text`], { input: tail, encoding: "utf8" }).replace(/\n$/, ""); // not trim(): it would hide a no-break space the function failed to remove
+
+  it("finds what was really typed into the input line", () => {
+    expect(typedText(pane(TYPED))).toBe("B1");
+  });
+
+  it("reads an empty input line as empty, with or without Claude's grey hint", () => {
+    expect(typedText(pane(EMPTY))).toBe("");
+    expect(typedText(pane(EMPTY_WITH_HINT))).toBe("");
+  });
+
+  it("counts the typed part in front of a grey completion, and coloured text such as a slash command", () => {
+    expect(typedText(pane(`${ESC}[39m❯${NBSP}A${ESC}[2m1 and more${ESC}[22m`))).toBe("A");
+    expect(typedText(pane(`${ESC}[39m❯${NBSP}${ESC}[38;5;153m/help${ESC}[39m`))).toBe("/help");
+  });
+
+  it("reads the input line, not an earlier row of the transcript that starts with the same mark", () => {
+    const tail = [`${ESC}[39m❯${NBSP}an earlier message`, "● an answer", RULE, EMPTY_WITH_HINT, RULE].join("\n");
+    expect(typedText(tail)).toBe("");
+    expect(typedText([`${ESC}[39m❯${NBSP}an earlier message`, RULE, TYPED, RULE].join("\n"))).toBe("B1");
+  });
+
+  it("reads the first row of a reply typed over several rows", () => {
+    expect(typedText(pane(`${ESC}[39m❯${NBSP}first row\n  second row`))).toBe("firstrow");
+  });
+
+  it("reads a pane with no input line as empty: the paste goes on as it did before", () => {
+    expect(typedText("$ ls\nfile.txt\n$ ")).toBe("");
+  });
+
+  it("the paste script refuses, before anything is loaded or pasted, when the input line holds text", () => {
+    const cmd = buildDeliverCommand(plan());
+    const check = cmd.indexOf(`result refused_menu_visible "${INPUT_LINE_HOLDS_TEXT}"`);
+    expect(check).toBeGreaterThan(-1);
+    expect(cmd).toContain("tail_e=$(tmux capture-pane -p -e -J -S -40 -t '%12' 2>/dev/null) || result refused_target_changed");
+    expect(check).toBeLessThan(cmd.indexOf("tmux load-buffer"));
+    expect(cmd.indexOf("pane_in_mode")).toBeLessThan(check); // after every other check
+  });
+
+  it("the parser passes the refusal on in the script's own words", () => {
+    expect(parseDeliverOutput(record("refused_menu_visible", "idle", "abcd1234abcd1234", "", INPUT_LINE_HOLDS_TEXT), 0)).toMatchObject({
+      outcome: "refused_menu_visible",
+      detail: "input line holds text"
+    });
+  });
+});
+
+describe("Enter only: accept what the input line already holds (BUGS #98)", () => {
+  const enter = (over: Partial<DeliverPlan> = {}): DeliverPlan => plan({ enterOnly: true, textB64: "", ...over });
+
+  it("runs every check of a paste, then sends Enter alone: nothing is decoded, loaded or pasted", () => {
+    const cmd = buildDeliverCommand(enter());
+    for (const part of ["kill -0 '52971'", "menu_at_line_start", "pane_in_mode", "result refused_target_changed", "tmux send-keys -t '%12' Enter"]) expect(cmd).toContain(part);
+    for (const part of ["load-buffer", "paste-buffer", "base64 -d", "payload", INPUT_LINE_HOLDS_TEXT]) expect(cmd).not.toContain(part);
+    expect(cmd.indexOf("pane_in_mode")).toBeLessThan(cmd.indexOf("tmux send-keys"));
+    // Review R1-3: with nothing typed there, Enter does nothing in the session, so the script refuses instead of
+    // reporting a send.
+    const check = cmd.indexOf(`result refused_menu_visible "${INPUT_LINE_EMPTY}"`);
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(cmd.indexOf("tmux send-keys"));
+  });
+
+  it("refuses a plan that says Enter only and carries text, and a paste plan that carries none", () => {
+    expect(() => buildDeliverCommand(enter({ textB64: BASE.textB64 }))).toThrow(ProbeError);
+    expect(() => buildDeliverCommand(plan({ textB64: "" }))).toThrow(ProbeError);
+  });
+});
+
+// Review R1-4: the tests above read the script; these RUN the minted command under /bin/sh, with a stand-in tmux
+// first on PATH that answers its reads from files and logs its writes. A check that tests the wrong sense passes
+// every test above and fails here.
+describe("the minted delivery command, run (BUGS #98)", () => {
+  const ESC = "\u001b";
+  const NBSP = "\u00a0";
+  const RULE = "─".repeat(40);
+  const HINT = `${ESC}[39m❯${NBSP}${ESC}[2mTry "write a test for <filepath>"`;
+  const TYPED = `${ESC}[39m❯${NBSP}B1                               `;
+  const STUB_TMUX = `#!/bin/sh
+cmd=$1; shift
+for a in "$@"; do last=$a; done
+case $cmd in
+  display-message) case $last in '#{pane_pid}') cat "$STUB/pane_pid" ;; '#{pane_in_mode}') echo 0 ;; esac ;;
+  capture-pane) e=0; for a in "$@"; do [ "$a" = "-e" ] && e=1; done; if [ "$e" = 1 ]; then cat "$STUB/pane_e"; else cat "$STUB/pane_plain"; fi ;;
+  load-buffer) cat > "$STUB/buffer"; echo "load-buffer" >> "$STUB/log" ;;
+  paste-buffer) echo "paste-buffer <$(cat "$STUB/buffer")>" >> "$STUB/log" ;;
+  delete-buffer) echo "delete-buffer" >> "$STUB/log" ;;
+  send-keys) echo "send-keys $last" >> "$STUB/log" ;;
+  *) echo "stand-in tmux: unexpected $cmd" >&2; exit 2 ;;
+esac
+`;
+  let work = "";
+  beforeEach(() => {
+    work = mkdtempSync(join(tmpdir(), "pantheon-deliver-"));
+    for (const d of ["bin", "stub", join("home", ".claude", "sessions")]) mkdirSync(join(work, d), { recursive: true });
+    writeFileSync(join(work, "bin", "tmux"), STUB_TMUX);
+    chmodSync(join(work, "bin", "tmux"), 0o755);
+    // The session is this test process: alive, and the pane's own process.
+    writeFileSync(join(work, "home", ".claude", "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: SID, status: "idle", procStart: PROC_START }));
+    writeFileSync(join(work, "stub", "pane_pid"), `${process.pid}\n`);
+  });
+  afterEach(() => {
+    rmSync(work, { recursive: true, force: true });
+  });
+  /** Run the command for `over` against a pane whose input row is `row`; what it reported and what it wrote to tmux. */
+  function run(over: Partial<DeliverPlan>, row: string): { outcome: string; detail: string; writes: string[] } {
+    const tail = ["● Pick one: A1 (yes) or A2 (no).", "", RULE, row, RULE, "  Haiku 5.5 | ctx 5% ok"].join("\n") + "\n";
+    writeFileSync(join(work, "stub", "pane_e"), tail);
+    const plain = tail.split(ESC).map((part, i) => (i === 0 ? part : part.replace(/^\[[0-9;]*m/, ""))).join(""); // the same rows without colour codes
+    writeFileSync(join(work, "stub", "pane_plain"), plain);
+    writeFileSync(join(work, "stub", "log"), "");
+    const cmd = buildDeliverCommand(plan({ pid: process.pid, sessionFile: `${process.pid}.json`, ...over })).replace('PATH="', `PATH="${join(work, "bin")}:`);
+    const out = execFileSync("/bin/sh", ["-c", cmd], { env: { ...process.env, HOME: join(work, "home"), STUB: join(work, "stub") }, encoding: "utf8" });
+    const report = parseDeliverOutput(out, 0);
+    return { outcome: report.outcome, detail: report.detail, writes: readFileSync(join(work, "stub", "log"), "utf8").split("\n").filter(Boolean) };
+  }
+
+  it("pastes a reply onto an empty input line (grey hint and all) and presses Enter", () => {
+    expect(run({}, HINT)).toEqual({ outcome: "sent", detail: "", writes: ["load-buffer", "paste-buffer <A1>", "send-keys Enter"] });
+  });
+
+  it("refuses a reply when the input line holds typed text, and writes nothing to tmux", () => {
+    expect(run({}, TYPED)).toEqual({ outcome: "refused_menu_visible", detail: "input line holds text", writes: [] });
+  });
+
+  it("Enter only presses Enter, and nothing else, when the input line holds typed text", () => {
+    expect(run({ enterOnly: true, textB64: "" }, TYPED)).toEqual({ outcome: "sent", detail: "", writes: ["send-keys Enter"] });
+  });
+
+  it("Enter only refuses when nothing is typed in the input line, and writes nothing to tmux (review R1-3)", () => {
+    expect(run({ enterOnly: true, textB64: "" }, HINT)).toEqual({ outcome: "refused_menu_visible", detail: "input line is empty", writes: [] });
   });
 });

@@ -1000,6 +1000,7 @@ function bootConsole(state: StatePayload | (() => StatePayload), extra: Extra = 
 }
 const box = (id: string): HTMLTextAreaElement => q<HTMLTextAreaElement>(`[data-card="${id}"] [data-reply-box]`);
 const submitBtn = (id: string): HTMLButtonElement => q<HTMLButtonElement>(`[data-card="${id}"] [data-submit]`);
+const enterBtn = (id: string): HTMLButtonElement => q<HTMLButtonElement>(`[data-card="${id}"] [data-enter-only]`);
 const sendStatus = (id: string): string => textOf(`[data-card="${id}"] [data-send-status]`);
 function typeIn(id: string, text: string): void {
   const t = box(id);
@@ -1234,6 +1235,22 @@ describe("console client: cards collapse to one line (Karl's ruling A1, 2026-11-
     expect(collapsed(HEX_C)).toBe(true); // C needed the operator before and after: their choice stands
   });
 
+  it("BUGS #93: on a collapsed line the project name is what gives way; the mark in words and the age never shrink or get cut", () => {
+    const html = renderConsolePage(MODEL);
+    // A head that clips its own overflow cut its tail, which is the mark and the age: the words went and only colour was left.
+    // jsdom has no layout: this pins the rules; the widths were measured in headless Chrome (the BUGS #93 audit record).
+    const head = /\.card\[data-collapsed\] \.head \{([^}]*)\}/.exec(html)?.[1] ?? "";
+    expect(head).not.toMatch(/overflow:\s*hidden/);
+    expect(head).not.toMatch(/min-width:\s*0/);
+    // Three columns: the name may shrink to 3em, the mark and the age keep their full width. That sum is the head's floor.
+    expect(head).toMatch(/display:\s*grid/);
+    expect(head).toMatch(/grid-template-columns:\s*minmax\(3em, auto\) max-content max-content/);
+    const tag = /\.card\[data-collapsed\] \.tag \{([^}]*)\}/.exec(html)?.[1] ?? "";
+    expect(tag).toMatch(/min-width:\s*0/);
+    expect(tag).toMatch(/overflow:\s*hidden/);
+    expect(tag).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
   it("the collapsed line keeps the mark, project, title and age and drops the rest, so the title survives a narrow window", async () => {
     const html = renderConsolePage(MODEL);
     expect(html).toContain(".card[data-collapsed] .where, .card[data-collapsed] .chip, .card[data-collapsed] .meta-rest { display: none; }");
@@ -1241,7 +1258,9 @@ describe("console client: cards collapse to one line (Karl's ruling A1, 2026-11-
     expect(title).toMatch(/min-width:\s*8em/); // the head gives way before the title does
     // An old card of a session that needs the operator is not itself the card that needs them: no state colour on its line.
     expect(html).toContain(".card[data-collapsed]:not([data-needs-you]) { --state-colour: var(--console-border); --state-style: solid; --state-text: var(--console-text2); }");
-    expect(html).toMatch(/@media \(max-width: 760px\) \{[^}]*\.card\[data-collapsed\] \{ flex-wrap: wrap; \}/);
+    // 860 px since the UAT-7 review (R1-7): with the head's floor (BUGS #93) one line no longer fitted from 761 to
+    // about 825 px. The widths are measured in a real browser by agent-results/bugs93-measure.mjs, not here.
+    expect(html).toMatch(/@media \(max-width: 860px\) \{[^}]*\.card\[data-collapsed\] \{ flex-wrap: wrap; \}/);
 
     bootConsole(busyFleet());
     await api().refresh();
@@ -1514,6 +1533,55 @@ describe("console client: buttons", () => {
     expect(stepUpPost!.body).toEqual({ passphrase: "hunter2" });
     expect(submitPost!.body).toEqual({ text: "A1", key: expect.stringMatching(UUID_RE) });
     expect(document.querySelector("[data-stepup-dialog]")).toBeNull();
+  });
+
+  // BUGS #98: text already in Claude's input line cannot be accepted with Submit (it needs text of its own, which
+  // would be added to it). "Send Enter only" sends the Enter key and nothing else.
+  it("Send Enter only is on while the box is empty and off once there is text to Submit (BUGS #98)", async () => {
+    bootConsole(fleet(), elevated);
+    await api().refresh();
+    expect(enterBtn(HEX_B).disabled).toBe(false);
+    expect(submitBtn(HEX_B).disabled).toBe(true);
+    expect(enterBtn(HEX_B).textContent).toBe("Send Enter only");
+    expect(enterBtn(HEX_B).title).toBe("Sends only the Enter key: it accepts what the session's input line already holds");
+    typeIn(HEX_B, "A1");
+    expect(enterBtn(HEX_B).disabled).toBe(true);
+    expect(submitBtn(HEX_B).disabled).toBe(false);
+  });
+
+  it("Send Enter only posts { enter: true } with a key and no text, and shows the outcome (BUGS #98)", async () => {
+    bootConsole(fleet(), firstOf(elevated, (c) => (c.path === submitPath(HEX_B) ? replyOk("sent — waiting for the session") : undefined)));
+    await api().refresh();
+    enterBtn(HEX_B).click();
+    await vi.waitFor(() => expect(sendStatus(HEX_B)).toMatch(/^✓ sent/));
+    const posted = calls().filter((c) => c.path === submitPath(HEX_B));
+    expect(posted).toEqual([{ method: "POST", path: submitPath(HEX_B), body: { enter: true, key: expect.stringMatching(UUID_RE) as string } }]);
+  });
+
+  it("a refusal because the input line holds text stays on the card as a warning, and the typed reply stays in the box (BUGS #98)", async () => {
+    const words = "not sent — the session's input line already holds text. Look at the Claude session, then clear it there or use Send Enter only";
+    bootConsole(fleet(), firstOf(elevated, (c) => (c.path === submitPath(HEX_B) ? replyOk(words, "refused_menu_visible") : undefined)));
+    await api().refresh();
+    typeIn(HEX_B, "A1");
+    submitBtn(HEX_B).click();
+    await vi.waitFor(() => expect(sendStatus(HEX_B)).toBe("⚠ " + words));
+    expect(box(HEX_B).value).toBe("A1");
+  });
+
+  it("words the refusal of text sent beside Enter only (BUGS #98)", async () => {
+    bootConsole(fleet(), firstOf(elevated, (c) => (c.path === submitPath(HEX_B) ? { status: 400, body: { error: "enter_with_text" } } : undefined)));
+    await api().refresh();
+    enterBtn(HEX_B).click();
+    await vi.waitFor(() => expect(sendStatus(HEX_B)).toBe("⚠ Send Enter only sends no text — nothing was sent"));
+  });
+
+  it("a commit_approval card has no Send Enter only: its confirmation is typed (D5, BUGS #98)", async () => {
+    const p = fleet();
+    p.cards.push(card({ id: HEX_D, machine: "mac-mini", projectKey: "lancache", kind: "commit_approval", needsYou: true, needsKind: "sentinel", options: ["A1", "A2"] }));
+    bootConsole(p);
+    await api().refresh();
+    expect(document.querySelector(`[data-card="${HEX_D}"] [data-enter-only]`)).toBeNull();
+    expect(document.querySelector(`[data-card="${HEX_B}"] [data-enter-only]`)).not.toBeNull();
   });
 
   it("a commit_approval card has no buttons — the box only (D5)", async () => {
@@ -2225,6 +2293,33 @@ describe("console client: the session's screen (Task 12)", () => {
     const rule = /\.pane-text \{([^}]*)\}/.exec(renderConsolePage(MODEL))?.[1] ?? "";
     expect(rule).toContain("unicode-bidi: bidi-override;");
     expect(rule).toContain("direction: ltr;");
+  });
+
+  it("BUGS #94: the keyboard on the screen text survives a redraw, and the card is not collapsed under it when it stops being the newest", async () => {
+    let p = commitState();
+    bootConsole(() => p, (c) => (c.path === panePath(HEX_D) ? paneOk("  Staged change:\n    README.md | 40 ++++") : undefined));
+    await api().refresh();
+    inCard(HEX_D, "[data-pane-show]").click();
+    await vi.waitFor(() => expect(inCard(HEX_D, "[data-pane-view]").hidden).toBe(false));
+    const pre = (): HTMLElement => inCard(HEX_D, "[data-pane-text]");
+    pre().focus();
+    expect(document.activeElement).toBe(pre());
+    // Any card anywhere changes: the list is rebuilt. The keyboard must be on the rebuilt screen text, not on <body>.
+    p = { ...p, cards: p.cards.map((c) => (c.id === HEX_C ? { ...c, title: "Backups verified again", version: 2 } : c)) };
+    await api().refresh();
+    expect(document.activeElement).toBe(pre());
+    // The approval is answered elsewhere and a newer card of the project arrives: the card neither needs the operator
+    // nor is the newest any more, but the keyboard is inside it, so it stays open.
+    p = {
+      ...p,
+      cards: [
+        ...p.cards.map((c) => (c.id === HEX_D ? { ...c, needsYou: false, needsKind: null, answeredAt: "2026-10-17T18:04:00.000Z", version: 2 } : c)),
+        card({ id: HEX_E, machine: "mac-mini", projectKey: "lancache", title: "A newer reply", createdAt: "2026-10-17T18:05:00.000Z" })
+      ]
+    };
+    await api().refresh();
+    expect(q(`[data-card="${HEX_D}"]`).hasAttribute("data-collapsed")).toBe(false);
+    expect(document.activeElement).toBe(pre());
   });
 
   // ---- fix round 2 ----
@@ -3199,6 +3294,40 @@ describe("closing an ended project", () => {
     closeBtn("odd/name x", "gone")!.click();
     await vi.waitFor(() => expect(closePosts()).toHaveLength(1));
     expect(closePosts()[0]).toEqual({ method: "POST", path: "/console/api/machines/odd%2Fname%20x/close-project", body: { projectKey: "gone" } });
+  });
+
+  it("BUGS #95: closing the last project of a machine that is not in the registry moves the selection to All machines", async () => {
+    // "gone-box" exists only as a session row: no health entry, so its tab lives only while it has a session to show.
+    const f = fleet();
+    let serving: StatePayload = { ...f, sessions: [...f.sessions, session({ machine: "gone-box", tmuxSession: "scratch", endedAt: ENDED })] };
+    bootConsole(() => serving, (c) => (c.path.endsWith("/close-project") ? { status: 200, body: { closed: 1 } } : undefined));
+    await api().refresh();
+    api().select("gone-box", null);
+    expect(q('[data-machine-tab="gone-box"]').getAttribute("aria-pressed")).toBe("true");
+    closeBtn("gone-box", "scratch")!.click();
+    await vi.waitFor(() => expect(closePosts()).toHaveLength(1));
+    await vi.waitFor(() => expect(document.querySelector('[data-machine-tab="gone-box"]')).toBeNull());
+    // At once, before any poll: the page is not left scoped to a machine that has no tab.
+    expect(q('[data-machine-tab="*"]').getAttribute("aria-pressed")).toBe("true");
+    expect(qa("[data-card]").length).toBe(f.cards.length);
+    // And it stays so when the next poll no longer carries the machine.
+    serving = f;
+    await api().refresh();
+    expect(q('[data-machine-tab="*"]').getAttribute("aria-pressed")).toBe("true");
+    expect(q("[data-project-tabs]").textContent).not.toContain("gone-box");
+  });
+
+  it("BUGS #95: a selected machine that a poll no longer carries (its last project closed in another browser) gives way to All machines", async () => {
+    const f = fleet();
+    let serving: StatePayload = { ...f, sessions: [...f.sessions, session({ machine: "gone-box", tmuxSession: "scratch", endedAt: ENDED })] };
+    bootConsole(() => serving);
+    await api().refresh();
+    api().select("gone-box", null);
+    serving = f;
+    await api().refresh();
+    expect(document.querySelector('[data-machine-tab="gone-box"]')).toBeNull();
+    expect(q('[data-machine-tab="*"]').getAttribute("aria-pressed")).toBe("true");
+    expect(qa("[data-card]").length).toBe(f.cards.length);
   });
 
   it("a 409 leaves the tab and says why in words; a second press is possible", async () => {

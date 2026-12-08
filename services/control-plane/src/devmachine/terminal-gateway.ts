@@ -32,11 +32,37 @@ export interface DuplexSocket {
  * A dropped socket only detaches (reconnectable); an explicit close ends the SSH session, so a
  * closed tmux tab does not leave a ghost tmux client attached on the dev machine.
  */
-type ClientFrame = { t: "i"; d: string } | { t: "r"; c: number; r: number } | { t: "c" };
+type ClientFrame = { t: "i"; d: string } | { t: "r"; c: number; r: number } | { t: "c" } | { t: "p" };
+
+/**
+ * How often an open socket is sent a heartbeat (BUGS #99). A connection can die without the browser being told
+ * (Karl, 2026-12-07: the terminal stopped responding well before any status changed); the page can only notice
+ * silence if a live connection is never silent. The page reads this from the ready frame and treats three missed
+ * beats as a lost connection.
+ */
+export const HEARTBEAT_MS = 15_000;
+function heartbeatFrame(): string {
+  return JSON.stringify({ t: "h" });
+}
 
 /** Server→client frames: PTY output, session exit. (Errors use `{t:"e",m}`.) */
 function outputFrame(data: string): string {
   return JSON.stringify({ t: "o", d: data });
+}
+/**
+ * Output a client has to draw but must not answer (BUGS #96): the scrollback still holds the queries tmux sent
+ * when its client attached, and a fresh browser terminal would answer them into the PTY a second time.
+ */
+function replayFrame(data: string): string {
+  return JSON.stringify({ t: "o", d: data, replay: true });
+}
+/**
+ * Output a reconnecting client missed (BUGS #99; review R1-2): drawn, never answered either. It can hold a question
+ * whose asker stopped waiting long ago (tmux's attach-time queries, when the link died before the page got them),
+ * and tmux hands a late answer to the shell as typed keys.
+ */
+function missedFrame(data: string): string {
+  return JSON.stringify({ t: "o", d: data, missed: true });
 }
 function exitFrame(): string {
   return JSON.stringify({ t: "x" });
@@ -57,6 +83,7 @@ function parseClientFrame(raw: string): ClientFrame | null {
     return { t: "r", c: m["c"] as number, r: m["r"] as number };
   }
   if (m["t"] === "c") return { t: "c" };
+  if (m["t"] === "p") return { t: "p" };
   return null;
 }
 
@@ -69,6 +96,12 @@ const DEFAULT_SCROLLBACK_BYTES = 64 * 1024;
  */
 export const DETACH_GRACE_MS = 120_000;
 
+/**
+ * Why a terminal ended (BUGS #99): the browser's close frame, nobody attached for {@link DETACH_GRACE_MS}, the
+ * remote side on its own (the shell exited, or the SSH connection dropped), or the service closed it.
+ */
+export type TerminalEndCause = "client_closed" | "grace_expired" | "session_ended" | "closed";
+
 /** Where a terminal was opened: the machine and the (allow-listed) remote command, if any. */
 export interface TerminalOrigin {
   readonly logicalName: string;
@@ -80,6 +113,12 @@ export class ManagedTerminal {
   private sink: ((frame: string) => void) | undefined;
   private closed = false;
   private graceTimer: ReturnType<typeof setTimeout> | undefined;
+  /** True once a client has attached: from then on the scrollback goes out as a replay, to be drawn and not answered. */
+  private everAttached = false;
+  /** UTF-16 units of output ever produced: the position a client counts along with (BUGS #99). */
+  private emitted = 0;
+  private endCause: TerminalEndCause | undefined;
+  private readonly endListeners: Array<(cause: TerminalEndCause) => void> = [];
   /**
    * Set by {@link openTerminalForMachine}; a reattach (`?session=<id>`) must present the SAME
    * machine + target or be refused — a session id never silently swaps to another machine's shell.
@@ -104,7 +143,7 @@ export class ManagedTerminal {
   private startGrace(): void {
     this.clearGrace();
     if (this.closed) return;
-    this.graceTimer = setTimeout(() => this.close(), DETACH_GRACE_MS);
+    this.graceTimer = setTimeout(() => this.close("grace_expired"), DETACH_GRACE_MS);
     this.graceTimer.unref?.(); // never keeps the process alive
   }
 
@@ -113,19 +152,53 @@ export class ManagedTerminal {
   }
 
   private onOutput(text: string): void {
+    this.emitted += text.length;
     this.scrollback = (this.scrollback + text).slice(-this.maxScrollbackBytes);
     this.sink?.(outputFrame(text));
   }
 
   private onClosed(): void {
+    if (this.closed) return;
     this.closed = true;
     this.clearGrace();
     this.sink?.(exitFrame());
+    const cause = this.endCause ?? "session_ended";
+    for (const cb of this.endListeners) cb(cause);
   }
 
-  /** Attach a client sink (reconnect): replay the scrollback, then stream live output. */
-  attach(sink: (frame: string) => void): void {
+  /** Subscribe to the end of this terminal; called once, with the cause (BUGS #99). */
+  onEnded(cb: (cause: TerminalEndCause) => void): void {
+    this.endListeners.push(cb);
+  }
+
+  /**
+   * What a client attaching now is sent first (BUGS #99). A reconnecting browser terminal still holds its screen
+   * and says how much output it has received (`from`): when the scrollback still reaches back that far it gets
+   * exactly the rest, marked as missed. Any other client gets the whole scrollback: as live output when it is the
+   * first client (nobody has answered tmux's questions yet), as a replay after that.
+   */
+  private tailFor(from?: number): { text: string; kind: "live" | "replay" | "missed" } {
+    if (from !== undefined && Number.isInteger(from) && from >= 0 && from <= this.emitted) {
+      const missed = this.emitted - from;
+      if (missed <= this.scrollback.length) return { text: this.scrollback.slice(this.scrollback.length - missed), kind: "missed" };
+    }
+    return { text: this.scrollback, kind: this.everAttached ? "replay" : "live" };
+  }
+
+  /** The output position of the first character {@link attach} would send now: where the client starts counting. */
+  startPosition(from?: number): number {
+    return this.emitted - this.tailFor(from).text.length;
+  }
+
+  /**
+   * Attach a client sink (reconnect): replay the scrollback, then stream live output. What was buffered before the
+   * FIRST client goes out as live output (tmux may have asked its questions before the socket was wired and nobody
+   * has answered them); for every later client it is marked as a replay (BUGS #96).
+   */
+  attach(sink: (frame: string) => void, from?: number): void {
     this.clearGrace();
+    const tail = this.tailFor(from);
+    this.everAttached = true;
     // One client at a time. A client that is replaced (the same terminal opened from a duplicated browser tab) is
     // told its view has ended, rather than being left looking connected while it receives nothing.
     // The new sink is in place BEFORE the old one is told: a transport that reports its own close from inside
@@ -133,7 +206,7 @@ export class ManagedTerminal {
     const replaced = this.sink;
     this.sink = sink;
     if (replaced !== undefined && replaced !== sink) replaced(exitFrame());
-    if (this.scrollback.length > 0) sink(outputFrame(this.scrollback));
+    if (tail.text.length > 0) sink(tail.kind === "replay" ? replayFrame(tail.text) : tail.kind === "missed" ? missedFrame(tail.text) : outputFrame(tail.text));
     if (this.closed) sink(exitFrame());
   }
 
@@ -163,26 +236,37 @@ export class ManagedTerminal {
     if (!this.closed) this.session.resize(cols, rows);
   }
 
-  /** Explicit teardown of the SSH session. */
-  close(): void {
+  /** Explicit teardown of the SSH session; the first cause given is the one reported. */
+  close(cause: TerminalEndCause = "closed"): void {
+    this.endCause ??= cause;
     this.clearGrace();
     this.session.close();
   }
 }
 
-/** Wire a duplex socket to a managed terminal. Socket close => detach (reconnectable for a grace period); `{t:"c"}` => end. */
-export function attachSocket(socket: DuplexSocket, term: ManagedTerminal): void {
+/**
+ * Wire a duplex socket to a managed terminal. Socket close => detach (reconnectable for a grace period); `{t:"c"}` => end.
+ * While the socket is open it gets a heartbeat every {@link HEARTBEAT_MS}, and a probe (`{t:"p"}`) is answered with
+ * one at once (BUGS #99).
+ */
+export function attachSocket(socket: DuplexSocket, term: ManagedTerminal, from?: number): void {
   const sink = (frame: string): void => socket.send(frame);
-  term.attach(sink);
+  term.attach(sink, from);
   socket.onMessage((raw) => {
     const frame = parseClientFrame(raw);
     if (!frame) return;
     if (!term.isAttached(sink)) return; // a replaced client no longer drives (or closes) this terminal
     if (frame.t === "i") term.input(frame.d);
     else if (frame.t === "r") term.resize(frame.c, frame.r);
-    else term.close(); // explicit tab close: end the SSH session (the registry evicts on close)
+    else if (frame.t === "p") socket.send(heartbeatFrame());
+    else term.close("client_closed"); // explicit tab close: end the SSH session (the registry evicts on close)
   });
-  socket.onClose(() => term.detach(sink));
+  const beat = setInterval(() => socket.send(heartbeatFrame()), HEARTBEAT_MS);
+  beat.unref?.(); // never keeps the process alive
+  socket.onClose(() => {
+    clearInterval(beat);
+    term.detach(sink);
+  });
 }
 
 /** Tracks live terminals by id; auto-evicts when the underlying session closes. */

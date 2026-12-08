@@ -149,9 +149,15 @@ main.cards { padding: var(--console-pad); display: grid; gap: var(--console-gap)
 /* Karl A1 (2026-11-18): a collapsed card is ONE line — its mark, project, title and age — and opens with a click. */
 .card[data-collapsed] { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 10px; padding-top: 6px; padding-bottom: 6px; cursor: pointer; }
 .card[data-collapsed] > :not(.head):not(h3):not(.fold-toggle) { display: none !important; }
-.card[data-collapsed] .head { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; white-space: nowrap; overflow: hidden; }
+/* BUGS #93: the head is a three-column grid (the name, the mark, the age; the machine and the chip are not shown on a
+   line). The name's column may shrink to 3em and is cut with an ellipsis; the mark and the age keep their full
+   width, and that sum is the head's own floor. So a line that needs the operator says so in words at any width,
+   not by its colour alone. A flex head with a clipped overflow cut its tail, which was the mark and the age. */
+.card[data-collapsed] .head { flex: 0 1 auto; display: grid; grid-template-columns: minmax(3em, auto) max-content max-content; white-space: nowrap; }
+.card[data-collapsed] .tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The line is the mark, the project, the title and the age. The machine, the session chip and the rest of the meta
-   are left to the open card, and the title keeps a floor, so on a narrower window the head gives way first. */
+   are left to the open card. The title keeps a floor and so do the mark and the age (BUGS #93), so on a narrower
+   window the project name gives way first, and under 860 px the line becomes two. */
 .card[data-collapsed] .where, .card[data-collapsed] .chip, .card[data-collapsed] .meta-rest { display: none; }
 .card[data-collapsed] h3 { flex: 1 1 12em; min-width: 8em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 400; }
 .card[data-collapsed] .fold-toggle { flex: 0 0 auto; }
@@ -159,7 +165,9 @@ main.cards { padding: var(--console-pad); display: grid; gap: var(--console-gap)
    does keeps its edge and its "! …" mark. */
 .card[data-collapsed]:not([data-needs-you]) { --state-colour: var(--console-border); --state-style: solid; --state-text: var(--console-text2); }
 /* Narrow windows: two lines — the mark, project, age and the control on the first, the title (still cut with an ellipsis) on the second. */
-@media (max-width: 760px) { .card[data-collapsed] { flex-wrap: wrap; } .card[data-collapsed] .head { order: 1; flex: 1 1 0; } .card[data-collapsed] .fold-toggle { order: 2; } .card[data-collapsed] h3 { order: 3; flex-basis: 100%; } }
+/* Review R1-7: the two-line form starts at 860 px, not at the page's 760 px: since BUGS #93 the head has a floor (the
+   mark and the age), and between 761 and about 825 px one line no longer fitted, so the page scrolled sideways. */
+@media (max-width: 860px) { .card[data-collapsed] { flex-wrap: wrap; } .card[data-collapsed] .head { order: 1; flex: 1 1 0; } .card[data-collapsed] .fold-toggle { order: 2; } .card[data-collapsed] h3 { order: 3; flex-basis: 100%; } }
 .reason, .hint { margin: 0; font-size: .85em; color: var(--console-text2); overflow-wrap: anywhere; }
 /* a face may run to 1024 chars: clip it to six lines, the buttons below fetch the rest */
 .tldr { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 80ch; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
@@ -285,6 +293,7 @@ ${TERMINAL_OPEN_JS}
     invalid_utf8: 'the text contains characters that cannot be sent',
     not_text: 'that is not text — nothing was sent',
     invalid_key: 'the request key was refused — press Submit again',
+    enter_with_text: 'Send Enter only sends no text — nothing was sent',
     'unexpected card id': 'this card has an unexpected id — nothing was sent'
   };
   var SUBMIT_409 = {
@@ -538,7 +547,12 @@ ${TERMINAL_OPEN_JS}
     }
     if (ui.node.textContent !== text) ui.node.textContent = text;
   }
-  function dropMissingSelection() { if (sel.project !== null && !view.projects.some(projectSelected)) sel.project = null; }
+  function dropMissingSelection() {
+    // BUGS #95: a selected machine the view no longer has (not in the registry, and its last session was closed here
+    // or in another browser) gives way to All machines, or the page is scoped to a machine that has no tab.
+    if (sel.machine !== '*' && !has(view.machines, sel.machine)) { sel.machine = '*'; sel.project = null; }
+    if (sel.project !== null && !view.projects.some(projectSelected)) sel.project = null;
+  }
   function closeProject(p) {
     var pid = p.machine + SEP + p.key, ui = closeUiFor(pid);
     if (ui.busy) return;
@@ -891,7 +905,9 @@ ${TERMINAL_OPEN_JS}
     wrap.appendChild(statusLine('data-pane-status', 'status').node);
     var sec = mk('section', 'detail'); sec.id = 'pane-' + c.id; sec.setAttribute('data-pane-view', ''); sec.setAttribute('aria-label', "The session's screen");
     sec.appendChild(mk('h4', null, "The session's screen (masked)"));
-    var pre = mk('pre', 'pane-text'); pre.setAttribute('data-pane-text', ''); pre.setAttribute('tabindex', '0'); sec.appendChild(pre);
+    // BUGS #94: the screen text is a Tab stop, so it carries a focus key like every other stop in the card: a redraw
+    // puts the keyboard back on it, and "the keyboard is inside this card" (cardIdOfKey) holds while it is read.
+    var pre = mk('pre', 'pane-text'); pre.setAttribute('data-pane-text', ''); pre.setAttribute('tabindex', '0'); pre.setAttribute('data-focus-key', 'pane-text:' + c.id); sec.appendChild(pre);
     var hint = mk('p', 'hint', 'If the staged change is not shown yet, press Refresh'); hint.setAttribute('data-pane-hint', ''); sec.appendChild(hint);
     var acts = mk('div', 'actions');
     var rb = mk('button', null, 'Refresh'); rb.type = 'button'; rb.setAttribute('data-pane-refresh', ''); rb.setAttribute('data-focus-key', 'pane-refresh:' + c.id);
@@ -1283,6 +1299,9 @@ ${TERMINAL_OPEN_JS}
       sb.disabled = ta.disabled || stepUp.unavailable || ui.text.trim() === '' || n > MAX_REPLY_BYTES;
       if (ui.busy) sb.setAttribute('aria-busy', 'true'); else sb.removeAttribute('aria-busy');
     }
+    // BUGS #98: the two sends are complementary: Submit needs text in the box, Send Enter only needs none.
+    var eb = art.querySelector('[data-enter-only]');
+    if (eb) eb.disabled = ta.disabled || stepUp.unavailable || ui.text.trim() !== '';
     Array.prototype.forEach.call(art.querySelectorAll('[data-option]'), function (b) {
       b.disabled = ta.disabled || (b.getAttribute('data-sends') === 'true' && stepUp.unavailable);
     });
@@ -1348,6 +1367,15 @@ ${TERMINAL_OPEN_JS}
     var sb = mk('button', null, 'Submit'); sb.type = 'button'; sb.setAttribute('data-submit', ''); sb.setAttribute('data-focus-key', 'submit:' + c.id);
     sb.addEventListener('click', function () { submit(c.id, ui.text); });
     line.appendChild(sb);
+    // BUGS #98: the Enter key alone, for text that already sits in the session's input line (Submit needs text of its
+    // own, and a reply is refused while that line holds text, because it would be added to it). Not on a commit
+    // approval: its confirmation is typed (D5).
+    if (c.kind !== 'commit_approval') {
+      var eb = mk('button', null, 'Send Enter only'); eb.type = 'button'; eb.setAttribute('data-enter-only', ''); eb.setAttribute('data-focus-key', 'enter:' + c.id);
+      eb.title = "Sends only the Enter key: it accepts what the session's input line already holds";
+      eb.addEventListener('click', function () { submit(c.id, '', true); });
+      line.appendChild(eb);
+    }
     if (reason === '') line.appendChild(openClaudeButton(c, projectFor(c))); // ruling T9-3: every reachable non-menu card can jump to its session
     // Ruling T11-19 (I-1): Dismiss on any card that asks — buttons or none — while neither dismissed nor answered (D5: never a commit approval).
     var dismissable = c.asksYou === true && c.kind !== 'commit_approval' && !(typeof c.dismissedAt === 'string' && c.dismissedAt) && !(typeof c.answeredAt === 'string' && c.answeredAt);
@@ -1387,15 +1415,18 @@ ${TERMINAL_OPEN_JS}
     ui.sendSeq++; ui.nextStep = null;
     hidePane(id);
   }
-  function submit(id, text) {
+  // enterOnly (BUGS #98): the body is { enter: true, key } and carries no text.
+  var ENTER_ONLY = {}; // what an Enter-only send's key belongs to: no typed text is ever identical to it
+  function submit(id, text, enterOnly) {
     var ui = uiFor(id);
+    var what = enterOnly ? ENTER_ONLY : text;
     if (ui.busy) return Promise.resolve();
     newSend(id); // from here this Submit owns the card's status line and its screen view
     if (!ID_RE.test(id)) { setSend(id, '⚠ ' + SUBMIT_400['unexpected card id']); return Promise.resolve(); }
     // The key belongs to the text it first carried: edited text is a different send, so it gets its own key.
-    if (ui.key === null || ui.keyText !== text) { ui.key = newKey(); ui.keyText = text; }
-    ui.busy = true; setSend(id, '… sending'); syncById(id);
-    return postWithStepUp(BASE + '/console/api/cards/' + id + '/submit', { text: text, key: ui.key }).then(function (res) {
+    if (ui.key === null || ui.keyText !== what) { ui.key = newKey(); ui.keyText = what; }
+    ui.busy = true; setSend(id, enterOnly ? '… sending Enter' : '… sending'); syncById(id);
+    return postWithStepUp(BASE + '/console/api/cards/' + id + '/submit', enterOnly ? { enter: true, key: ui.key } : { text: text, key: ui.key }).then(function (res) {
       ui.busy = false;
       if (res.declined) { ui.key = null; setSend(id, stepUpWords(res.declined)); } else showOutcome(id, text, res);
       syncById(id);

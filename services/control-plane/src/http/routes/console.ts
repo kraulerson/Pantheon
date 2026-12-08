@@ -67,7 +67,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { NeedsKind } from "../../console/cards.js";
-import { buildDeliverCommand, PANE_IN_COPY_MODE, parseDeliverOutput, type DeliverPlan, type DeliverReport } from "../../console/deliver-command.js";
+import {
+  buildDeliverCommand,
+  INPUT_LINE_EMPTY,
+  INPUT_LINE_HOLDS_TEXT,
+  PANE_IN_COPY_MODE,
+  parseDeliverOutput,
+  type DeliverPlan,
+  type DeliverReport
+} from "../../console/deliver-command.js";
 import { expandCard, type ExpandResult } from "../../console/expand.js";
 import { maskSubmitText } from "../../console/masking.js";
 import { STDERR_LOGGER, type ConsolePoller, type MachineHealth, type PollerLogger } from "../../console/poller.js";
@@ -110,6 +118,15 @@ const OUTCOME_MESSAGES: Readonly<Record<Exclude<SubmitOutcome, "sent">, string>>
 };
 /** Triage 19 (F-3): a `refused_menu_visible` whose reason is the pane's copy mode gets its own words (the page shows them). */
 const COPY_MODE_MESSAGE = "the session is in copy mode — press q in the Claude session, then Submit again";
+/** BUGS #98: the reply was not pasted, because it would have been added to text already in Claude's input line. */
+const INPUT_HOLDS_TEXT_MESSAGE =
+  "not sent — the session's input line already holds text. Look at the Claude session, then clear it there or use Send Enter only";
+/** BUGS #98 (review R1-3): an Enter-only send found nothing typed in Claude's input line, so no key was sent. */
+const INPUT_EMPTY_MESSAGE = "nothing to accept — nothing is typed in the session's input line, so Enter was not sent";
+/** What the audit row of an Enter-only send carries in place of a reply's masked text (BUGS #98). */
+const ENTER_ONLY_AUDIT_TEXT = "[Enter only]";
+/** The in-flight join's stand-in for the text of an Enter-only send: no reply can equal it (a NUL is refused). */
+const ENTER_ONLY_FLIGHT_TEXT = "\u0000enter";
 /** Ruling T6-3: an `attempted` row without a result — the text may or may not have been pasted; only Karl can tell. */
 const UNRESOLVED_MESSAGE = "A send with this key did not finish — check the session before retrying";
 /**
@@ -292,11 +309,14 @@ export function errorClass(err: unknown): { readonly errName: string; readonly e
   return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? { errName, errCode: code } : { errName };
 }
 
-/** The Submit body's two fields as received: `text` is judged by `validateSubmitText` (never trimmed), `key` by `IDEMPOTENCY_KEY_RE`. */
-function submitRequest(body: unknown): { readonly text: unknown; readonly key: unknown } {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return { text: undefined, key: undefined };
-  const { text, key } = body as { readonly text?: unknown; readonly key?: unknown };
-  return { text, key };
+/**
+ * The Submit body's fields as received: `text` is judged by `validateSubmitText` (never trimmed), `key` by
+ * `IDEMPOTENCY_KEY_RE`; `enter` (BUGS #98) asks for the Enter key alone and is judged by the route.
+ */
+function submitRequest(body: unknown): { readonly text: unknown; readonly key: unknown; readonly enter: unknown } {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return { text: undefined, key: undefined, enter: undefined };
+  const { text, key, enter } = body as { readonly text?: unknown; readonly key?: unknown; readonly enter?: unknown };
+  return { text, key, enter };
 }
 
 /**
@@ -307,6 +327,8 @@ function submitRequest(body: unknown): { readonly text: unknown; readonly key: u
  */
 function outcomeMessage(outcome: SubmitOutcome, statusAtSend: string | null, needsKind: NeedsKind | null, reason: string | null): string {
   if (outcome === "refused_menu_visible" && reason === PANE_IN_COPY_MODE) return COPY_MODE_MESSAGE;
+  if (outcome === "refused_menu_visible" && reason === INPUT_LINE_HOLDS_TEXT) return INPUT_HOLDS_TEXT_MESSAGE;
+  if (outcome === "refused_menu_visible" && reason === INPUT_LINE_EMPTY) return INPUT_EMPTY_MESSAGE;
   if (outcome !== "sent") return OUTCOME_MESSAGES[outcome];
   if (statusAtSend === "busy") return "queued — the session is busy";
   return needsKind === "reply_question" ? "answered by you" : "sent — waiting for the session";
@@ -337,7 +359,7 @@ function targetSession(store: SqliteConsoleStore, card: ConsoleCardRow): Console
  * text as base64, and a tmux buffer named fresh for this Submit (triage 17, IV-5): two sends to one card never share
  * a buffer, so an interleaved `load-buffer` cannot paste the other send's text.
  */
-const deliverPlan = (session: ConsoleSessionRow, text: string): DeliverPlan => ({
+const deliverPlan = (session: ConsoleSessionRow, text: string, enterOnly: boolean): DeliverPlan => ({
   sessionFile: `${session.claudePid}.json`,
   sessionId: session.sessionId,
   procStart: session.procStart,
@@ -345,7 +367,8 @@ const deliverPlan = (session: ConsoleSessionRow, text: string): DeliverPlan => (
   paneId: session.paneId,
   textB64: Buffer.from(text, "utf8").toString("base64"),
   bufferId: `console-${randomBytes(4).toString("hex")}`,
-  tailLines: SUBMIT_TAIL_LINES
+  tailLines: SUBMIT_TAIL_LINES,
+  ...(enterOnly ? { enterOnly } : {})
 });
 
 /** What one delivery resolved to: the report, and the error when the dial threw (the log line names its class only). */
@@ -658,7 +681,15 @@ export function registerConsoleRoutes(app: FastifyInstance, deps: ConsoleRoutesD
    * received, and nothing else — not a log line, not a body, not an error. Every machine- or operator-derived text
    * field of a row (`status_at_send`, `reason`, `tmux_session`) passes the console mask first (ruling T11-6).
    */
-  async function submitOnce(card: ConsoleCardRow, key: string, text: string, bytes: number, correlationId: string, operator: string): Promise<SubmitAnswer> {
+  async function submitOnce(
+    card: ConsoleCardRow,
+    key: string,
+    text: string,
+    bytes: number,
+    correlationId: string,
+    operator: string,
+    enterOnly: boolean
+  ): Promise<SubmitAnswer> {
     // Replay (R6): a key with a stored result answers from the log, whatever the session does now — for its own card
     // only (ruling T11-21).
     const stored = deps.store.findSubmitResult(key);
@@ -693,7 +724,8 @@ export function registerConsoleRoutes(app: FastifyInstance, deps: ConsoleRoutesD
     };
     // Write-ahead (R6): the `attempted` row, carrying the audit-masked text (ruling T11-14), goes in before any dial.
     try {
-      deps.store.appendSubmitLog({ ...fields, at: new Date().toISOString(), rowKind: "attempted", textMasked: maskSubmitText(text) });
+      const textMasked = enterOnly ? ENTER_ONLY_AUDIT_TEXT : maskSubmitText(text);
+      deps.store.appendSubmitLog({ ...fields, at: new Date().toISOString(), rowKind: "attempted", textMasked });
     } catch (err) {
       // Ruling T6-3: this key's `attempted` row exists without a result — a request that died mid-flight, or one
       // that missed the join. Nothing is dialled; the text stays in the box. The only runtime sign of it: one warn line.
@@ -713,7 +745,7 @@ export function registerConsoleRoutes(app: FastifyInstance, deps: ConsoleRoutesD
       logSubmit("error", failure, "console submit: failed (audit_write_failed)", err);
       return { status: 200, body: outcomeBody("failed", at, fields.statusAtSend ?? null, card.needsKind, "audit_write_failed") };
     }
-    const { report, thrown } = await runDelivery(deps, conn, deliverPlan(session, text));
+    const { report, thrown } = await runDelivery(deps, conn, deliverPlan(session, text, enterOnly));
     // The status the script verified at send (the row's when it reported none), and the row's reason: masked, stored
     // and shown alike, so a replay recomputes the same wording.
     const statusAtSend = deps.mask(report.statusAtSend !== "" ? report.statusAtSend : session.status);
@@ -765,27 +797,38 @@ export function registerConsoleRoutes(app: FastifyInstance, deps: ConsoleRoutesD
       reply.code(404);
       return { error: "no such card" };
     }
-    const { text, key } = submitRequest(req.body);
+    const { text, key, enter } = submitRequest(req.body);
     if (typeof key !== "string" || !IDEMPOTENCY_KEY_RE.test(key)) {
       reply.code(400);
       return { error: "invalid_key" };
     }
+    // BUGS #98: `enter: true` is its own request — the Enter key alone, no text beside it. Anything else in `enter`
+    // but an absent or false flag is refused; an empty reply without it stays `empty` (ruling T6-1).
+    if (enter !== undefined && typeof enter !== "boolean") {
+      reply.code(400);
+      return { error: "not_text" };
+    }
+    const enterOnly = enter === true;
+    if (enterOnly && text !== undefined && text !== "") {
+      reply.code(400);
+      return { error: "enter_with_text" };
+    }
     // Refuses, never strips: the 400 names the reason and nothing else — the text is never echoed.
-    const valid = validateSubmitText(text);
+    const valid: ReturnType<typeof validateSubmitText> = enterOnly ? { ok: true, text: "", bytes: 0 } : validateSubmitText(text);
     if (!valid.ok) {
       reply.code(400);
       return { error: valid.reason };
     }
     // Ruling T6-2 (Review Focus 4): a Submit already in flight for this key answers this request too — one dial — but
     // only for the same card and text (ruling T11-21): anything else reusing the key is 400 invalid_key.
-    const textHash = createHash("sha256").update(valid.text).digest("hex");
+    const textHash = createHash("sha256").update(enterOnly ? ENTER_ONLY_FLIGHT_TEXT : valid.text).digest("hex");
     let flight = inFlight.get(key);
     if (flight !== undefined && (flight.cardId !== card.id || flight.textHash !== textHash)) {
       reply.code(400);
       return { error: "invalid_key" };
     }
     if (flight === undefined) {
-      const answer = submitOnce(card, key, valid.text, valid.bytes, req.id, sessionIdHash(elevation.sessionId)).finally(() => inFlight.delete(key));
+      const answer = submitOnce(card, key, valid.text, valid.bytes, req.id, sessionIdHash(elevation.sessionId), enterOnly).finally(() => inFlight.delete(key));
       flight = { cardId: card.id, textHash, answer };
       inFlight.set(key, flight);
     }

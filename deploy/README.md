@@ -174,7 +174,8 @@ starts.
   `/usr/bin/node dist/server.js`. This was verified read-only on 2026-10-17.
 - Since 2026-11-28 it carries a second drop-in, `20-after-docker.conf` (`[Unit]`, `After=docker.service`), so
   that the first start at boot waits for Docker's bridge address, which the service listens on (BUGS #89).
-  The repo's template does not have that line yet. To take the drop-in out again:
+  The repo's template has the same ordering since the UAT-7 remediation (`After=network-online.target docker.service`),
+  so the drop-in is only needed until the unit is reinstalled from it. To take the drop-in out again:
   `sudo rm /etc/systemd/system/pantheon-admin@.service.d/20-after-docker.conf && sudo systemctl daemon-reload`.
 - The repo's `deploy/systemd/pantheon-admin.service` still names `dist/server-admin.js`, from the
   template written before the two-service split. That file has no source, so a fresh install from

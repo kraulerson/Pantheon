@@ -3,7 +3,9 @@
 # dist/server.js; after step 3, at dist/server-admin.js.
 [Unit]
 Description=Pantheon control-plane admin service (config, approvals, terminals)
-After=network-online.target
+# BUGS #89: on VM 1093 the service listens on Docker's bridge address (172.17.0.1), which exists only once
+# docker.service is up. This is ordering only: on a host without Docker the name is ignored and nothing is pulled in.
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]

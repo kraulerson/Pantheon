@@ -6,6 +6,8 @@
  * advisories. It stops a later lockfile change from walking one of these packages back into a range that was
  * closed. A package that is no longer in the lockfile passes. Review of the fix (2026-11-19) added: aliases are
  * matched by the entry's own name, tagged versions fail, and `test-exclude` has a row.
+ *
+ * BUGS #92 (2026-12-07) added the ranges for `ws` and `cross-spawn` and a second one for `minimatch`.
  */
 
 import { describe, it, expect } from "vitest";
@@ -30,7 +32,14 @@ const VULNERABLE: Readonly<Record<string, readonly Range[]>> = {
   "source-map-js": [["1.0.0", "1.2.1"]],
   undici: [["7.0.0", "7.30.0"]],
   glob: [["9.0.0", "14.0.1"]],
-  minimatch: [["7.0.0", "11.0.0"]],
+  minimatch: [
+    ["7.0.0", "11.0.0"],
+    ["11.0.6", "11.0.9"] // BUGS #92 (GHSA-3924-r96c-gp9w)
+  ],
+  // BUGS #92, advisories published after 2026-11-30: ws GHSA-37g9-w4hg-h9qr; cross-spawn GHSA-ghv9-86vm-4v8m,
+  // GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f.
+  ws: [["8.0.0", "8.22.2"]],
+  "cross-spawn": [["7.0.0", "7.1.0"]],
   // The audit flags every release from 7.0.0 (it depends on the vulnerable glob and minimatch).
   "test-exclude": [["7.0.0", "99999.0.0"]],
   hono: [["0.0.0", "4.13.15"]],
@@ -86,7 +95,7 @@ function vulnerableCopies(packages: LockPackages, name: string): string[] {
     .map(([path, entry]) => `${path}@${entry.version ?? ""}`);
 }
 
-describe("BUGS #88: no locked package sits inside an advisory range from the 2026-11-18 audit", () => {
+describe("BUGS #88 and #92: no locked package sits inside an advisory range from the 2026-11-18 and 2026-12-07 audits", () => {
   it.each(Object.keys(VULNERABLE))("%s", (name) => {
     expect(vulnerableCopies(lock.packages, name)).toEqual([]);
   });
@@ -105,6 +114,18 @@ describe("the range check itself", () => {
     expect(isVulnerable("brace-expansion", "2.1.6")).toBe(true);
     expect(isVulnerable("brace-expansion", "5.0.13")).toBe(false);
     expect(isVulnerable("minimatch", "3.1.5")).toBe(false);
+  });
+
+  it("BUGS #92: knows the three ranges closed on 2026-12-07 (ws, cross-spawn, and minimatch's second range)", () => {
+    expect(isVulnerable("ws", "8.21.0")).toBe(true);
+    expect(isVulnerable("ws", "8.22.2")).toBe(true);
+    expect(isVulnerable("ws", "8.23.1")).toBe(false);
+    expect(isVulnerable("cross-spawn", "7.0.6")).toBe(true);
+    expect(isVulnerable("cross-spawn", "7.1.0")).toBe(true);
+    expect(isVulnerable("cross-spawn", "7.1.2")).toBe(false);
+    expect(isVulnerable("minimatch", "11.0.9")).toBe(true);
+    expect(isVulnerable("minimatch", "11.0.5")).toBe(false);
+    expect(isVulnerable("minimatch", "11.0.11")).toBe(false);
   });
 
   it("fails a pre-release or build-tagged version of a listed package instead of comparing it", () => {

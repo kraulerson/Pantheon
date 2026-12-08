@@ -52,6 +52,7 @@ import { SshConnectionError, type RemoteCommand, type TerminalSession } from "..
 import type { SshTarget } from "../../devmachine/provisioning.js";
 import {
   attachSocket,
+  HEARTBEAT_MS,
   openTerminalForMachine,
   resolveConnectableMachine,
   TerminalError,
@@ -85,6 +86,8 @@ export interface TerminalRouteDeps {
 /** Query values may arrive as arrays when a key is repeated — every consumer narrows explicitly. */
 interface TerminalQuery {
   session?: string | string[];
+  /** With `session`: how much output the reconnecting browser terminal has received (BUGS #99). */
+  from?: string | string[];
   tmux?: string | string[];
   create?: string | string[];
   shell?: string | string[];
@@ -162,13 +165,11 @@ export async function registerTerminalRoute(app: FastifyInstance, deps: Terminal
   const now = (): string => new Date().toISOString();
 
   /** One structured line; a throwing logger must not break the answer (the poller's rule — the fallback is stderr). */
-  const logLine = (level: "warn" | "error", fields: Record<string, unknown>, msg: string): void => {
+  const logLine = (level: "info" | "warn" | "error", fields: Record<string, unknown>, msg: string): void => {
     try {
-      if (level === "error") log.error(fields, msg);
-      else log.warn(fields, msg);
+      log[level](fields, msg);
     } catch {
-      if (level === "error") STDERR_LOGGER.error({ ...fields, loggerFailed: true }, msg);
-      else STDERR_LOGGER.warn({ ...fields, loggerFailed: true }, msg);
+      STDERR_LOGGER[level]({ ...fields, loggerFailed: true }, msg);
     }
   };
 
@@ -277,8 +278,19 @@ export async function registerTerminalRoute(app: FastifyInstance, deps: Terminal
           term.close();
           return;
         }
-        ws.send(JSON.stringify({ t: "ready", id: term.id }));
-        attachSocket(ws, term);
+        // BUGS #99: one line per attach, per detach (with the WebSocket close code) and per end (with its cause), so
+        // a "disconnected" in the browser can be traced. The reconnect id is a handle: only its first 8 characters
+        // are logged, enough to follow one terminal through the journal.
+        const life = { machine: logicalName, shell: req.query.shell !== undefined, terminal: term.id.slice(0, 8) };
+        const resume = reconnectId === undefined ? "none" : term === existing ? "reattached" : "expired";
+        if (term !== existing) term.onEnded((cause) => logLine("info", { event: "terminal.ended", ...life, cause }, "terminal ended"));
+        socket.on("close", (code: number) => logLine("info", { event: "terminal.detached", ...life, closeCode: code, correlationId: req.id }, "terminal detached"));
+        logLine("info", { event: "terminal.attached", ...life, resume, correlationId: req.id }, "terminal attached");
+        // BUGS #99: `pos` is where this client starts counting output; `from` is honoured for a reattach only;
+        // `hb` announces the heartbeat, so the page knows how long a silence means a dead connection.
+        const from = term === existing && typeof req.query.from === "string" && /^\d{1,15}$/.test(req.query.from) ? Number(req.query.from) : undefined;
+        ws.send(JSON.stringify({ t: "ready", id: term.id, pos: term.startPosition(from), hb: HEARTBEAT_MS }));
+        attachSocket(ws, term, from);
       } catch (err) {
         logOpenFailed(logicalName, req.id, req.query.shell !== undefined, err);
         const known = err instanceof TerminalError || err instanceof TmuxError;

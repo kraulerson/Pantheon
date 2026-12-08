@@ -505,7 +505,7 @@ describe("tmux-aware launcher — audit remediation (client)", () => {
     }
   });
 
-  it("a dropped WebSocket updates the tab's status TEXT to disconnected (not just an invisible attribute)", () => {
+  it("a terminal that ended updates the tab's status TEXT to disconnected (not just an invisible attribute)", () => {
     stubFetch(okList([]));
     boot({ devMachines: [machine({ logicalName: "mac-mini" })] });
     (document.querySelector('[data-open-terminal="mac-mini"]') as HTMLElement).click();
@@ -513,9 +513,24 @@ describe("tmux-aware launcher — audit remediation (client)", () => {
     ws.emit({ t: "ready", id: "abc" });
     const status = document.querySelector(".term-status") as HTMLElement;
     expect(status.textContent).toMatch(/connected/);
+    ws.emit({ t: "x" }); // the terminal ended (the shell exited): nothing to reconnect to
     ws.onclose?.();
     expect(status.getAttribute("data-state")).toBe("disconnected");
     expect(status.textContent).toMatch(/disconnected/);
+  });
+
+  it("a connection that drops says in TEXT that it is reconnecting (BUGS #99)", () => {
+    stubFetch(okList([]));
+    boot({ devMachines: [machine({ logicalName: "mac-mini" })] });
+    (document.querySelector('[data-open-terminal="mac-mini"]') as HTMLElement).click();
+    const ws = FakeWS.instances[0];
+    ws.emit({ t: "ready", id: "abc" });
+    const status = document.querySelector(".term-status") as HTMLElement;
+    ws.readyState = 3;
+    ws.onclose?.();
+    expect(status.getAttribute("data-state")).toBe("loading");
+    expect(status.textContent).toBe("[~] connection lost — reconnecting (try 1)…");
+    (document.querySelector("[data-close]") as HTMLElement).click(); // closing the tab cancels the pending dial
   });
 
   it("a terminal engine that fails to construct yields a labeled error and no socket (fails closed, in text)", () => {
@@ -550,6 +565,31 @@ describe("tab close ends the session (BUGS #33)", () => {
     expect(ws.sent).toContain(JSON.stringify({ t: "c" }));
     expect(ws.closed).toBe(true);
     expect(document.querySelectorAll("[data-tab]").length).toBe(0);
+  });
+
+  it("closing a tab whose terminal reconnected ends the session on the CURRENT connection, and nothing is dialled again (BUGS #99)", async () => {
+    stubFetch(okList([sess("pantheon")]));
+    boot({ devMachines: [machine({ logicalName: "mac-mini" })] });
+    await vi.waitFor(() => expect(document.querySelector('[data-tmux-session="pantheon"]')).not.toBeNull());
+    (document.querySelector('[data-tmux-session="pantheon"]') as HTMLElement).click();
+    const first = FakeWS.instances[0];
+    first.emit({ t: "ready", id: "t1", pos: 0 });
+    vi.useFakeTimers();
+    try {
+      first.readyState = 3;
+      first.onclose?.(); // the connection drops
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(FakeWS.instances.length).toBe(2);
+      const second = FakeWS.instances[1];
+      second.emit({ t: "ready", id: "t1", pos: 0 });
+      (document.querySelector("[data-close]") as HTMLElement).click();
+      expect(second.sent).toContain(JSON.stringify({ t: "c" }));
+      expect(second.closed).toBe(true);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(FakeWS.instances.length).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

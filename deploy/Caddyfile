@@ -65,6 +65,10 @@ pantheon.lan, pantheon.ferrumcorde.com, 192.168.1.93 {
 # household names cannot be told apart on one port. Port 8443 disambiguates without trusting a
 # forgeable header. Publish it in docker-compose.yml alongside 80/443.
 admin.pantheon.lan, 192.168.1.93:8443 {
+	# BUGS #99: an access log for this entrance too (the chat site above has had one), so a request for a
+	# terminal WebSocket leaves a line here to set beside the service's terminal.attached / detached / ended
+	# lines. Caddy logs Cookie and Authorization as REDACTED by default.
+	log
 	tls internal
 	import security_headers
 	header X-Frame-Options "DENY"

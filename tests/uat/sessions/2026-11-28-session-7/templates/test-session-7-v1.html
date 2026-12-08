@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>Pantheon Harness — UAT Session 7 v1</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; background: #0f0f17; color: #cdd6f4; line-height: 1.5; padding: 24px; max-width: 960px; margin: 0 auto; }
+  h1 { font-size: 1.6rem; margin-bottom: 4px; }
+  .meta { color: #a6adc8; font-size: 0.9rem; margin-bottom: 24px; }
+  .progress-bar { background: #1e1e2e; border-radius: 8px; height: 8px; margin-bottom: 24px; overflow: hidden; }
+  .progress-fill { background: #a6e3a1; height: 100%; width: 0%; transition: width 0.3s; }
+  .progress-text { text-align: center; color: #a6adc8; font-size: 0.85rem; margin-bottom: 24px; }
+  h2 { font-size: 1.2rem; color: #89b4fa; margin: 32px 0 16px; padding-bottom: 8px; border-bottom: 1px solid #313244; }
+  .fixture-ref { background: #11111b; border: 1px solid #313244; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; font-size: 0.85rem; color: #a6adc8; }
+  .fixture-ref strong { color: #cdd6f4; }
+  .fixture-ref code { background: #313244; padding: 2px 6px; border-radius: 3px; color: #f9e2af; }
+  .scenario { background: #1e1e2e; border-radius: 8px; margin-bottom: 12px; overflow: hidden; border-left: 4px solid #45475a; transition: border-color 0.2s; }
+  .scenario.pass { border-left-color: #a6e3a1; }
+  .scenario.fail { border-left-color: #f38ba8; }
+  .scenario-header { padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
+  .scenario-num { background: #313244; color: #a6adc8; font-size: 0.8rem; font-weight: 600; padding: 2px 8px; border-radius: 4px; min-width: 28px; text-align: center; }
+  .scenario-title { flex: 1; font-weight: 500; }
+  .btn-group { display: flex; gap: 4px; }
+  .btn { padding: 6px 14px; border: 1px solid #45475a; border-radius: 4px; background: transparent; color: #cdd6f4; cursor: pointer; font-size: 0.85rem; transition: all 0.15s; }
+  .btn:hover { background: #313244; }
+  .btn.pass-btn.active { background: #a6e3a1; color: #1e1e2e; border-color: #a6e3a1; font-weight: 600; }
+  .btn.fail-btn.active { background: #f38ba8; color: #1e1e2e; border-color: #f38ba8; font-weight: 600; }
+  .btn.skip-btn.active { background: #f9e2af; color: #1e1e2e; border-color: #f9e2af; font-weight: 600; }
+  .scenario-details { padding: 0 16px 8px 16px; display: none; }
+  .scenario-details.open { display: block; }
+  .steps { background: #11111b; padding: 10px 14px; border-radius: 4px; font-size: 0.85rem; color: #a6adc8; margin-bottom: 8px; }
+  .steps strong { color: #cdd6f4; }
+  .scenario-notes { padding: 4px 16px 12px 16px; }
+  .notes-input { width: 100%; background: #11111b; border: 1px solid #45475a; color: #cdd6f4; padding: 8px 12px; border-radius: 4px; font-size: 0.85rem; font-family: inherit; resize: vertical; min-height: 36px; }
+  .notes-input:focus { outline: none; border-color: #89b4fa; }
+  .toggle-details { background: none; border: none; color: #6c7086; cursor: pointer; font-size: 0.75rem; padding: 4px 8px; }
+  .toggle-details:hover { color: #89b4fa; }
+  .bugs-section { margin-top: 40px; }
+  .bug-entry { background: #1e1e2e; border-radius: 8px; padding: 16px; margin-bottom: 12px; border-left: 4px solid #f38ba8; }
+  .bug-row { display: flex; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
+  .bug-field { flex: 1; min-width: 200px; }
+  .bug-field label { display: block; color: #a6adc8; font-size: 0.8rem; margin-bottom: 4px; }
+  .bug-field input, .bug-field select, .bug-field textarea { width: 100%; background: #11111b; border: 1px solid #45475a; color: #cdd6f4; padding: 8px 12px; border-radius: 4px; font-size: 0.85rem; font-family: inherit; }
+  .bug-field textarea { resize: vertical; min-height: 60px; }
+  .bug-field input:focus, .bug-field select:focus, .bug-field textarea:focus { outline: none; border-color: #89b4fa; }
+  .bug-field select { appearance: auto; }
+  .add-bug-btn { background: #313244; border: 1px dashed #45475a; color: #a6adc8; padding: 10px; border-radius: 8px; width: 100%; cursor: pointer; font-size: 0.85rem; margin-bottom: 12px; }
+  .add-bug-btn:hover { border-color: #f38ba8; color: #f38ba8; }
+  .remove-bug { background: none; border: none; color: #f38ba8; cursor: pointer; font-size: 0.8rem; float: right; }
+  .overall-notes { margin-top: 32px; }
+  .overall-notes textarea { width: 100%; background: #11111b; border: 1px solid #45475a; color: #cdd6f4; padding: 12px; border-radius: 8px; font-size: 0.9rem; font-family: inherit; resize: vertical; min-height: 100px; }
+  .overall-notes textarea:focus { outline: none; border-color: #89b4fa; }
+  .export-section { margin-top: 32px; text-align: center; padding: 24px; }
+  .export-btn { background: #89b4fa; color: #1e1e2e; border: none; padding: 12px 32px; border-radius: 8px; font-size: 1rem; font-weight: 600; cursor: pointer; }
+  .export-btn:hover { background: #74c7ec; }
+  .export-btn:active { transform: scale(0.98); }
+  .copy-msg { color: #a6e3a1; margin-top: 8px; font-size: 0.85rem; display: none; }
+</style>
+</head>
+<body>
+
+
+
+<h1>Pantheon Harness — UAT Session 7 v1</h1>
+
+
+<div class="meta">Date: 2026-11-28 | Collapsed cards, ✕ Close on an ended project's tab, and the four checks owed from UAT-6 v3 (#2, #3, #6, #8) | Tester: <input id="tester-name" type="text" placeholder="Your name" style="background:#1e1e2e;border:1px solid #45475a;color:#cdd6f4;padding:4px 8px;border-radius:4px;font-size:0.85rem;width:140px;"></div>
+
+
+<div class="fixture-ref">
+<strong>Before you start — read this once.</strong><br><br>
+<strong>What this page tests:</strong> the two console features built since UAT-6 (cards that collapse to one line, and the ✕ Close control on an ended project's tab), and the four UAT-6 v3 checks that were carried here (v3 scenarios 2, 3, 6 and 8). After you paste the results, the pantheon-harness session checks each one against the VM's journal and database.<br><br>
+<strong>System under test:</strong> VM 1093, build <code>4b2b114</code>, at <code>https://pantheon.ferrumcorde.com/harness/console</code> (LAN or NetBird only). The browser is <strong>Zen</strong>, in a window at least 900 px wide.<br><br>
+<strong>You need:</strong> the console passphrase, the Mac's Terminal, and Linux-Dev switched on (scenarios 4–8; press <strong>Skip</strong> on them if it is off).<br><br>
+<strong>One-time setup:</strong> none. Scenario 4 creates a throwaway project <code>uat7-scratch</code> on Linux-Dev; scenarios 5–8 use it, and scenarios 6 and 8 remove its session and folder. Scenario 9 mints and revokes a throwaway keycard <code>uat-card-7</code>.<br><br>
+<strong>The shell shortcut:</strong> hold <strong>Ctrl</strong> and press the <strong>semicolon</strong> key (;). It is no longer Ctrl and the backtick key.<br><br>
+<strong>Copy boxes:</strong> where a step shows a grey box, click the box (it selects all of its text), press Cmd+C and paste. Don't retype it.<br><br>
+<strong>Order:</strong> do scenarios 1–9 in order (4 to 8 build on each other), then press <strong>Copy Results to Clipboard</strong> and paste the text into the pantheon-harness session. Scenario 10 then commits those results, approved by you from the console. Mark scenario 10 afterwards and tell the session its result.<br><br>
+<strong>Not on this page:</strong> ✕ Close in Safari or with a screen reader, and continuing a closed session with <code>claude --resume</code>. If you try either, write what you saw in Overall Notes.
+</div>
+
+<div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+<div class="progress-text" id="progress-text">0 / 0 completed</div>
+
+
+<h2>Collapsed cards</h2>
+<div id="feature151"></div>
+
+<h2>Owed from UAT-6 v3 — new project, shell drawer and reply question</h2>
+<div id="feature161"></div>
+
+<h2>✕ Close on an ended project's tab</h2>
+<div id="feature152"></div>
+
+<h2>Owed from UAT-6 v3 — keycards and logging</h2>
+<div id="feature3"></div>
+
+<h2>Owed from UAT-6 v3 — commit approval from the console (do this last)</h2>
+<div id="feature162"></div>
+
+<div class="bugs-section">
+  <h2>Bugs Found</h2>
+  <div id="bugs-list"></div>
+  <button class="add-bug-btn" onclick="addBug()">+ Add Bug</button>
+</div>
+
+<div class="overall-notes">
+  <h2>Overall Notes</h2>
+  <textarea id="overall-notes" placeholder="Free-form observations, UX concerns, suggestions, things that felt wrong even if they technically worked..."></textarea>
+</div>
+
+<div class="export-section">
+  <button class="export-btn" onclick="exportResults()">Copy Results to Clipboard</button>
+  <div class="copy-msg" id="copy-msg">Copied! Paste into terminal or save to submissions folder.</div>
+</div>
+
+<script>
+// Scenario schema and quality checklist: see tests/uat/templates/test-session-template.html.
+// BEFORE HANDING OUT: scripts/lint-uat-scenarios.sh on this file must exit 0.
+const scenarios = [
+  {
+    "id": 1,
+    "feature": 151,
+    "title": "After a reload only the newest card of a running project is open; every other card is one line",
+    "steps": "You are signed in at https://pantheon.ferrumcorde.com/harness/console in Zen, with Mac-Mini selected in the machine row and the Cards view showing.\n1. Reload the page (Cmd+R) and wait until the status line near the top reads 'live'.\n2. In the project row, click the tab of a project whose session is running and that has at least three cards (◆ Pantheon is a good choice).\n3. Count the cards that show their text and a reply box, and the cards that are a single line.\n4. Read one single-line card from left to right.\n5. In the note, write the project you chose and the two counts.",
+    "expected": "Step 3: exactly one card is open, the newest card of that project, and its control reads '▾ Collapse'. Every other card of the project is one line with a '▸ Open' control. Step 4: the line names the project, carries a mark in words (for example REPLY, or ! NEEDS YOU), the card's title and its age; it shows no summary text and no reply box. FAIL if two cards of the project are open straight after the reload, or if a one-line card states its mark by colour only."
+  },
+  {
+    "id": 2,
+    "feature": 151,
+    "title": "Open, Collapse, Fold all and Expand all work, survive a poll, and are forgotten by a reload",
+    "steps": "You are on the console in Zen with Mac-Mini selected, a running project with at least three cards selected, the Cards view showing, and the page just reloaded.\n1. Click the title of a one-line card (the words, not a button).\n2. Press '▾ Collapse' on the newest card, the one that was open after the reload.\n3. Take your hands off the page for 20 seconds, then look at both cards.\n4. Read the 'Fold all' button above the card list (beside 'Cards' and 'Claude session'), press it once, and read it again.\n5. Press that button once more and read it again.\n6. Reload the page (Cmd+R) and look at the cards of the same project.",
+    "expected": "Step 1: the clicked card opens, shows its text, and its control reads '▾ Collapse'. Step 2: the newest card becomes one line with '▸ Open'. Step 3: both cards are still as you left them (the page's refresh does not undo your choice). Step 4: the button reads 'Fold all' before the press; after it every card shown is one line and the button reads 'Expand all'. Step 5: every card is open and the button reads 'Fold all'. Step 6: only the newest card is open again."
+  },
+  {
+    "id": 3,
+    "feature": 151,
+    "title": "A one-line card opens and collapses from the keyboard, and stacks to two lines in a narrow window",
+    "steps": "You are on the console in Zen with Mac-Mini selected, a running project with at least three cards selected, the Cards view showing, and the page just reloaded.\n1. Click the newest card's title, then press Tab until the focus ring sits on the '▸ Open' control of a one-line card below it. If Tab never lands on a button, press Skip and write 'Tab skips buttons' in the note.\n2. Press Enter and look at that card and at the focus ring.\n3. Press Enter again and look once more.\n4. Drag the Zen window's edge until the window is about a third of the screen wide (under 760 px), and read a one-line card.\n5. Widen the window again.",
+    "expected": "Step 2: the card opens, its control reads '▾ Collapse', and the focus ring is still on that control. Step 3: the card is one line again with '▸ Open', and the focus ring is still on the control. Step 4: a collapsed card takes two lines, with its title on the second line under the project, mark and age, and no text runs off the right edge of the window. Step 5: collapsed cards are one line again."
+  },
+  {
+    "id": 4,
+    "feature": 161,
+    "title": "New project on Linux-Dev runs claude, checked from the shell drawer opened with Ctrl + semicolon (UAT-6 v3 #2, BUGS #71 #87)",
+    "steps": "You are on the console in Zen with Linux-Dev selected in the machine row (if its state is not ready, press Skip here and on scenarios 5 to 8, and note its state).\n1. On Linux-Dev's project row press '+ New session'.\n2. Under 'New project' type  uat7-scratch  and press 'Create project' (if 'Confirm it is you' opens, enter the passphrase and press Confirm).\n3. When the uat7-scratch tab appears, click it and press 'Claude session'. If Claude asks whether to trust the folder, choose Yes.\n4. Click into the terminal, type  Reply with exactly the word PONG and nothing else.  and press Enter.\n5. Press 'Cards', click an empty part of the card list, then hold Ctrl and press the semicolon key (;). If no drawer opens within 2 seconds, press the button at the right of the 'Shell · Linux-Dev' bar at the bottom of the window ('Open shell' or '▴ Restore').\n6. Without clicking anything, paste and run this copy box in the drawer:<br><textarea readonly rows='2' onclick='this.select()' style='width:100%;background:#313244;color:#f9e2af;border:0;border-radius:4px;padding:6px;font-family:monospace'>hostname; tmux ls | grep -c uat7-scratch; tmux display -p -t uat7-scratch '#{pane_current_command}'</textarea>\n7. Press Esc, wait up to 60 seconds, and read uat7-scratch's newest card.\n8. In the note, write 'key' or 'button' for how the drawer opened in step 5.",
+    "expected": "Step 2 shows no 'claude not found' error and a project tab 'uat7-scratch' appears within about 10 seconds. Step 5: a drawer opens at the bottom of the window, in view without scrolling, and the keyboard is already in its shell (step 6 needs no click). Step 6 prints 'Linux-Dev-1', then 1, then a command name that is NOT bash, zsh or sh (for example 'claude' or a version number). Step 7: Esc minimises the drawer to its bar, and uat7-scratch has a card whose text contains PONG; that card is open, not one line. FAIL if neither the key nor the button opens a drawer; if only the button works, mark Fail and write 'button' in the note."
+  },
+  {
+    "id": 5,
+    "feature": 161,
+    "title": "A reply question with one option per line gets copy-only A1/A2 buttons and can be dismissed (UAT-6 v3 #3)",
+    "steps": "You are on the console in Zen with Linux-Dev and its uat7-scratch project selected, the Cards view showing, and the session from the new-project scenario still running (its PONG card is there).\n1. Click this copy box and press Cmd+C. It is the instruction to Claude. Do not type the answer yourself:<br><textarea readonly rows='3' onclick='this.select()' style='width:100%;background:#313244;color:#f9e2af;border:0;border-radius:4px;padding:6px;font-family:monospace'>Reply with exactly three lines and nothing else. Line one: A1 – keep. Line two: A2 – change. Line three: TL;DR: waiting on you to choose A1 or A2.</textarea>\n2. Click into the reply box of uat7-scratch's PONG card, paste (Cmd+V), and check that the box starts with 'Reply with exactly three lines'.\n3. Press Submit ONCE (if 'Confirm it is you' opens, enter the passphrase and press Confirm) and wait up to 60 seconds for the new card.\n4. Press the new card's A1 button. Do NOT press Submit. Read the new card's reply box and its counter, then wait 20 seconds and check whether another card appeared.\n5. Delete the text in the box, then press Dismiss on that card.\n6. Wait one minute, reload the page (Cmd+R), select Linux-Dev and uat7-scratch again, and look at its two cards.",
+    "expected": "The new card's text has three lines starting 'A1 – keep', 'A2 – change' and 'TL;DR:'. It is raised as a question (a '! NEEDS YOU' mark) with buttons A1 and A2 and a Dismiss button. Pressing A1 only puts A1 in the box (counter '2 / 4096 bytes'); nothing is sent and no new card appears in the 20 seconds. After Dismiss the line reads '✓ dismissed' and the NEEDS YOU mark is gone. Step 6: the A1/A2 question card (the newest) is open and the PONG card is one line with '▸ Open'. If Claude's lines do not start with A1 and A2, press Skip and paste the card text in the note."
+  },
+  {
+    "id": 6,
+    "feature": 152,
+    "title": "A running project has no ✕ Close control; it appears once the project's session has ended",
+    "steps": "You are on the console in Zen with Linux-Dev selected, the Cards view showing, and the uat7-scratch session still running.\n1. Look at the project row: read the uat7-scratch tab and what stands directly beside it.\n2. Click an empty part of the card list and open the shell drawer (Ctrl and the semicolon key, or the button on the 'Shell · Linux-Dev' bar).\n3. Paste and run this copy box in the drawer:<br><textarea readonly rows='1' onclick='this.select()' style='width:100%;background:#313244;color:#f9e2af;border:0;border-radius:4px;padding:6px;font-family:monospace'>tmux kill-session -t uat7-scratch && echo KILLED</textarea>\n4. Paste and run this copy box in the drawer:<br><textarea readonly rows='1' onclick='this.select()' style='width:100%;background:#313244;color:#f9e2af;border:0;border-radius:4px;padding:6px;font-family:monospace'>rm -rf \"/development/Claude Projects/uat7-scratch\" && echo DELETED</textarea>\n5. Press Esc and watch the uat7-scratch tab for up to 30 seconds.\n6. Click the uat7-scratch tab and look at its cards.",
+    "expected": "Step 1: no '✕ Close' stands beside uat7-scratch while its session runs (other, ended projects may have one). Step 3 prints KILLED and step 4 prints DELETED. Step 5: within about 30 seconds a button reading '✕ Close' (the words, not only a cross) appears directly beside the uat7-scratch tab. Step 6: every uat7-scratch card is now one line with '▸ Open', and the PONG card and the A1/A2 question card are both still listed."
+  },
+  {
+    "id": 7,
+    "feature": 152,
+    "title": "✕ Close takes the tab and its cards away at once, in a second tab too, and never asks for the passphrase",
+    "steps": "You are on the console in Zen (tab A) with Linux-Dev selected, the ended uat7-scratch project selected, and '✕ Close' showing beside its tab.\n1. Open a second Zen tab (tab B) at https://pantheon.ferrumcorde.com/harness/console, select Linux-Dev there and click its uat7-scratch tab. Go back to tab A.\n2. Write the time (HH:MM) in this scenario's note, then press '✕ Close' beside uat7-scratch with the mouse.\n3. Straight away, read the project row, which project tab is selected, and the card list.\n4. Wait 20 seconds and read the project row again.\n5. Go to tab B. Do not reload it. Wait up to 20 seconds and read its project row and which tab is selected. Then close tab B.",
+    "expected": "Step 2: no 'Confirm it is you' dialog opens. Step 3: the uat7-scratch tab and its '✕ Close' are gone at once, '◎ All projects' is the selected tab, and no uat7-scratch card is in the list. Step 4: uat7-scratch has not come back. Step 5: within about 20 seconds tab B loses the uat7-scratch tab without a reload and falls back to '◎ All projects'. Every other project's tab and cards are unchanged in both tabs. The session then finds one 'console.project_closed' line for uat7-scratch near the noted time in the VM journal."
+  },
+  {
+    "id": 8,
+    "feature": 152,
+    "title": "A new session in a closed project brings its tab back without the old cards; then ✕ Close works from the keyboard",
+    "steps": "You are on the console in Zen with Linux-Dev selected and the Cards view showing; uat7-scratch was closed and has no tab.\n1. On Linux-Dev's project row press '+ New session', type  uat7-scratch  under 'New project' and press 'Create project' (if 'Confirm it is you' opens, enter the passphrase and press Confirm).\n2. When the uat7-scratch tab appears, click it, stay on the Cards view, and read its card list.\n3. Open the shell drawer (Ctrl and the semicolon key, or the button on the 'Shell · Linux-Dev' bar), then paste and run this copy box:<br><textarea readonly rows='2' onclick='this.select()' style='width:100%;background:#313244;color:#f9e2af;border:0;border-radius:4px;padding:6px;font-family:monospace'>tmux kill-session -t uat7-scratch && echo KILLED; rm -rf \"/development/Claude Projects/uat7-scratch\" && echo DELETED; ls \"/development/Claude Projects/uat7-scratch\" 2>&1 | grep -c 'No such file'</textarea>\n4. Press Esc and wait up to 30 seconds for '✕ Close' to appear beside uat7-scratch.\n5. Click the uat7-scratch tab, then press Tab until the focus ring sits on its '✕ Close' button (if Tab never lands on it, write 'Tab skips buttons' in the note and press the button with the mouse).\n6. Write the time (HH:MM) in the note, press Enter, and read the project row and where the focus ring is now.",
+    "expected": "Step 1: the uat7-scratch tab is back within about 10 seconds. Step 2: the list shows only the new session: there is no PONG card and no A1/A2 question card (it is empty or holds only cards made after step 1). Step 3 prints KILLED, DELETED and 1. Step 6: the uat7-scratch tab and its '✕ Close' are gone, '◎ All projects' is selected and the focus ring is on '◎ All projects' (the keyboard is not lost). The session then finds a second 'console.project_closed' line in the VM journal, and no uat7-scratch tmux session or folder on Linux-Dev."
+  },
+  {
+    "id": 9,
+    "feature": 3,
+    "title": "A revoked keycard is refused and every keycard step is logged (UAT-6 v3 #6, BUGS #79)",
+    "steps": "You are on the harness Configuration page (https://pantheon.ferrumcorde.com/harness/admin/config) in Zen, with the Mac's Terminal open.\n1. In Session Keycards, mint a card with principal  uat-card-7  and ONLY approvals:read ticked; copy its pk1_ code.\n2. In Terminal run:  read -rs KC  then paste the code and press Enter (nothing is shown).\n3. Paste and run this copy box in Terminal:<br><textarea readonly rows='2' onclick='this.select()' style='width:100%;background:#313244;color:#f9e2af;border:0;border-radius:4px;padding:6px;font-family:monospace'>curl -s -w ' HTTP %{http_code}\\n' -H \"Authorization: Bearer $KC\" https://pantheon.ferrumcorde.com/harness/keycard/v1/approvals</textarea>\n4. Back in Session Keycards, revoke uat-card-7 and check its row reads revoked.\n5. In Terminal press the up-arrow key once and Enter, to run the same curl line again.\n6. Run:  unset KC && echo CLEARED\n7. Copy the two lines printed by steps 3 and 5 into this scenario's note. They contain no pk1_ code.",
+    "expected": "Step 3 prints one line of JSON of the form {\"approvals\":[…],\"truncated\":false} followed by ' HTTP 200'. After step 4 uat-card-7 shows as revoked. Step 5 prints an error such as {\"error\":\"…\"} followed by ' HTTP 403' (never 200). Step 6 prints CLEARED. The session then finds a uat-card-7 row in the keycard table and keycard.minted, keycard.revoked and keycard.denied journal lines, none containing a pk1_ code."
+  },
+  {
+    "id": 10,
+    "feature": 162,
+    "title": "A real CDF commit approval is answered from the ◆ Pantheon card by typing A1 twice (UAT-6 v3 #8, BUGS #70)",
+    "steps": "You are on the console in Zen with Mac-Mini selected. Before starting: you have pasted this page's results (scenarios 1–9) into the pantheon-harness session, and it has replied that it staged them and recorded a commit approval, so the ◆ Pantheon project's newest card asks you to approve that commit. Do not answer it in the terminal.\n1. Select the ◆ Pantheon project and look at its newest card.\n2. Type  A1  in that card's reply box and press Submit (if 'Confirm it is you' opens, enter the passphrase and press Confirm).\n3. Read the panel that opens above the box and the line under the box.\n4. Type  A1  again in the same box and press Submit.\n5. Wait up to 2 minutes, then paste and run this copy box in the Mac's Terminal:<br><textarea readonly rows='1' onclick='this.select()' style='width:100%;background:#313244;color:#f9e2af;border:0;border-radius:4px;padding:6px;font-family:monospace'>git -C \"$HOME/Documents/Claude Projects/Pantheon/pantheon-harness\" log -1 --format=%s</textarea>\n6. Mark this scenario and tell the pantheon-harness session the result.",
+    "expected": "Step 1: the card is labelled '! COMMIT APPROVAL', is open (not one line) and has NO option buttons. After step 2 the panel 'The session's screen (masked)' opens and the line reads '⚠ Check the staged change above, then type A1 again and press Submit to confirm'. After step 4 the line reads '✓ A1 sent again to confirm, HH:MM — the screen above shows what the session did.' and no card asks for a third A1. Step 5 prints a subject that contains 'UAT-7'. The session then finds two console submits to ◆ Pantheon in the VM journal."
+  }
+];
+
+function renderScenarios() {
+  scenarios.forEach(s => {
+    const container = document.getElementById('feature' + s.feature);
+    if (!container) return;
+    container.innerHTML += '<div class="scenario" id="scenario-' + s.id + '">' +
+      '<div class="scenario-header">' +
+        '<span class="scenario-num">' + s.id + '</span>' +
+        '<span class="scenario-title">' + s.title + '</span>' +
+        '<button class="toggle-details" onclick="toggleDetails(' + s.id + ')">details</button>' +
+        '<div class="btn-group">' +
+          '<button class="btn pass-btn" onclick="setResult(' + s.id + ',\'pass\',this)">Pass</button>' +
+          '<button class="btn fail-btn" onclick="setResult(' + s.id + ',\'fail\',this)">Fail</button>' +
+          '<button class="btn skip-btn" onclick="setResult(' + s.id + ',\'skip\',this)">Skip</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="scenario-details open" id="details-' + s.id + '">' +
+        '<div class="steps"><strong>Steps:</strong><br>' + s.steps.replace(/\n/g,'<br>') + '</div>' +
+        '<div class="steps"><strong>Expected:</strong><br>' + s.expected + '</div>' +
+      '</div>' +
+      '<div class="scenario-notes">' +
+        '<textarea class="notes-input" id="notes-' + s.id + '" placeholder="Notes — observations, issues, anything worth recording"></textarea>' +
+      '</div>' +
+    '</div>';
+  });
+}
+
+const results = {};
+
+function setResult(id, result, btn) {
+  results[id] = result;
+  const sc = document.getElementById('scenario-' + id);
+  sc.className = 'scenario ' + (result === 'skip' ? '' : result);
+  sc.querySelectorAll('.btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  updateProgress();
+}
+
+function toggleDetails(id) {
+  document.getElementById('details-' + id).classList.toggle('open');
+}
+
+function updateProgress() {
+  const done = Object.keys(results).length;
+  const pct = (done / scenarios.length * 100).toFixed(0);
+  document.getElementById('progress-fill').style.width = pct + '%';
+  document.getElementById('progress-text').textContent = done + ' / ' + scenarios.length + ' completed';
+}
+
+var bugCount = 0;
+// JS string fragment per feature being tested, concatenated into the select's innerHTML.
+// Example:
+//   '<option>7 - Mesh Repair</option><option>8 - Scale/Rotate/Mirror</option>'
+function addBug() {
+  bugCount++;
+  var n = bugCount;
+  document.getElementById('bugs-list').innerHTML +=
+    '<div class="bug-entry" id="bug-' + n + '">' +
+      '<button class="remove-bug" onclick="document.getElementById(\'bug-' + n + '\').remove()">remove</button>' +
+      '<div class="bug-row">' +
+        '<div class="bug-field"><label>Severity</label><select id="bug-sev-' + n + '">' +
+          '<option>SEV-1 (crash/data loss)</option><option>SEV-2 (broken, workaround exists)</option>' +
+          '<option selected>SEV-3 (minor UX)</option><option>SEV-4 (polish/enhancement)</option>' +
+        '</select></div>' +
+        '<div class="bug-field"><label>Feature</label><select id="bug-feat-' + n + '">' +
+          '<option value="151">Collapsed cards</option><option value="152">Close an ended project</option><option value="161">Owed: new project, drawer, reply question</option><option value="3">Owed: keycards and logging</option><option value="162">Owed: commit approval</option>' +
+        '</select></div>' +
+      '</div>' +
+      '<div class="bug-field"><label>Description</label><input id="bug-desc-' + n + '" placeholder="What went wrong?"></div>' +
+      '<div class="bug-field" style="margin-top:8px"><label>Steps to Reproduce</label><textarea id="bug-steps-' + n + '" placeholder="1. ...\n2. ...\n3. ..."></textarea></div>' +
+      '<div class="bug-field" style="margin-top:8px"><label>Expected vs Actual</label><textarea id="bug-exp-' + n + '" placeholder="Expected: ...\nActual: ..."></textarea></div>' +
+    '</div>';
+}
+
+function exportResults() {
+  var tester = document.getElementById('tester-name').value || 'Unknown';
+  var md = '# ' + document.querySelector('h1').textContent + ' Results\n\n';
+  md += '**Date:** 2026-11-28\n';
+  md += '**Tester:** ' + tester + '\n';
+  md += '**Features:** UAT-7 on build 4b2b114: collapsed cards, Close on an ended project, and UAT-6 v3 owed checks #2 #3 #6 #8 (BUGS #70 #71 #79 #87)\n\n';
+
+  var pass = 0, fail = 0, skip = 0;
+  for (var k in results) {
+    if (results[k] === 'pass') pass++;
+    else if (results[k] === 'fail') fail++;
+    else if (results[k] === 'skip') skip++;
+  }
+  var untested = scenarios.length - Object.keys(results).length;
+  md += '**Summary:** ' + pass + ' passed, ' + fail + ' failed, ' + skip + ' skipped, ' + untested + ' not tested\n\n---\n\n';
+
+  md += '## Scenarios\n\n';
+  md += '| # | Scenario | Result | Notes |\n';
+  md += '|---|---|---|---|\n';
+  scenarios.forEach(function(s) {
+    var r = results[s.id] || 'not tested';
+    var icon = r === 'pass' ? 'PASS' : r === 'fail' ? 'FAIL' : r === 'skip' ? 'SKIP' : '-';
+    var el = document.getElementById('notes-' + s.id);
+    var notes = el ? el.value.replace(/\|/g, '/').replace(/\n/g, ' ').replace(/`/g, "'").replace(/\[/g, '(').replace(/\]/g, ')').replace(/\*/g, '-') : '';
+    md += '| ' + s.id + ' | ' + s.title + ' | ' + icon + ' | ' + notes + ' |\n';
+  });
+
+  var bugEntries = document.querySelectorAll('.bug-entry');
+  if (bugEntries.length > 0) {
+    md += '\n---\n\n## Bugs Found\n\n';
+    var i = 0;
+    bugEntries.forEach(function(el) {
+      i++;
+      var id = el.id.split('-')[1];
+      var sev = document.getElementById('bug-sev-' + id);
+      var feat = document.getElementById('bug-feat-' + id);
+      var desc = document.getElementById('bug-desc-' + id);
+      var steps = document.getElementById('bug-steps-' + id);
+      var exp = document.getElementById('bug-exp-' + id);
+      md += '### Bug ' + i + '\n';
+      md += '- **Severity:** ' + (sev ? sev.value : '') + '\n';
+      md += '- **Feature:** ' + (feat ? feat.value : '') + '\n';
+      md += '- **Description:** ' + (desc ? desc.value : '') + '\n';
+      md += '- **Steps:** ' + (steps ? steps.value.replace(/\n/g, '; ') : '') + '\n';
+      md += '- **Expected vs Actual:** ' + (exp ? exp.value.replace(/\n/g, '; ') : '') + '\n\n';
+    });
+  }
+
+  var overall = document.getElementById('overall-notes').value;
+  if (overall) {
+    md += '\n---\n\n## Overall Notes\n\n' + overall + '\n';
+  }
+
+  navigator.clipboard.writeText(md).then(function() {
+    var msg = document.getElementById('copy-msg');
+    msg.style.display = 'block';
+    setTimeout(function() { msg.style.display = 'none'; }, 3000);
+  });
+}
+
+renderScenarios();
+</script>
+</body>
+</html>

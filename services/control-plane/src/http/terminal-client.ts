@@ -190,11 +190,13 @@ export const TERMINAL_CLIPBOARD_JS = `
  * `pantheonOpenTerminal(host, wsUrl, hooks)` — the one bootstrap every hosted xterm goes through (harness tabs, and
  * the console's Claude-session view and shell drawer): construct the Terminal with the shared options, load the fit
  * and the optional addons, wire the clipboard, open the socket and bridge frames. It needs the clipboard and addon
- * snippets above in the same scope. Returns `{ term, ws, ro, fit, close }`; `term` stays null when the engine failed
- * to load (nothing is dialled then, and `hooks.status` has said so).
+ * snippets above in the same scope. Returns `{ term, ws, ro, fit, close }` (`ws` is the CURRENT connection: it
+ * changes on a reconnect, so a host ends the terminal with `close()`, never through `ws`); `term` stays null when the
+ * engine failed to load (nothing is dialled then, and `hooks.status` has said so).
  *
- * hooks: `label` (shown in the connected text), `status(state, text)` (state: connected | disconnected | error —
- * every text starts with a glyph, CC1), `hidden()` (optional; a hidden host measures 0×0 and must not be fitted),
+ * hooks: `label` (shown in the connected text), `status(state, text)` (state: connected | disconnected | error, and
+ * loading while a dropped connection is being dialled again — every text starts with a glyph, CC1), `hidden()`
+ * (optional; a hidden host measures 0×0 and must not be fitted),
  * `keyFilter(e)` (optional; returning false claims the key before the clipboard handler and xterm see it),
  * `onReady(id)` (the broker's reconnect id), `onTitle(title)` (the PTY's window title).
  */
@@ -202,6 +204,7 @@ export const TERMINAL_OPEN_JS = `
   function pantheonOpenTerminal(host, wsUrl, hooks) {
     var h = { term: null, ws: null, ro: null, fit: null };
     var term; var fit; var state = '';
+    var replaying = 0; // replay frames not yet parsed; nothing is sent to the machine meanwhile (BUGS #96)
     function say(st, text) { state = st; hooks.status(st, text); }
     try {
       term = new window.Terminal(${TERMINAL_OPTIONS_JS});
@@ -222,32 +225,139 @@ export const TERMINAL_OPEN_JS = `
     h.fit = function () { if (!(hooks.hidden && hooks.hidden())) fit.fit(); };
     h.fit();
     if (window.ResizeObserver) { h.ro = new window.ResizeObserver(function () { h.fit(); }); h.ro.observe(host); }
-    var ws = new WebSocket(wsUrl); h.ws = ws;
-    ws.onmessage = function (ev) {
-      var f; try { f = JSON.parse(ev.data); } catch (e) { return; }
-      if (f.t === 'ready') {
-        say('connected', '[✓] connected to ' + hooks.label + (renderer === 'software' ? PANTHEON_SOFTWARE_NOTE : ''));
-        // The first fit ran before the socket was open, so tell the PTY the size explicitly now.
-        h.fit();
-        if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'r', c: term.cols, r: term.rows }));
-        if (hooks.onReady && typeof f.id === 'string') hooks.onReady(f.id); // never replay ?session=undefined
-      }
-      else if (f.t === 'o') { term.write(f.d); }
-      else if (f.t === 'x') { say('disconnected', '[x] disconnected — close tab to dismiss'); }
-      else if (f.t === 'e') { say('error', typeof f.m === 'string' ? '[!] ' + f.m : '[!] connection error'); }
-    };
-    ws.onclose = function () {
+    // BUGS #99: one terminal, as many connections as it takes. A connection that drops after the terminal was
+    // ready is dialled again (1, 2, 4, 8, 16, then every 30 seconds) with the terminal's id and the amount of
+    // output already received, so the service sends exactly what was missed and the screen is kept. It stops when
+    // the terminal ended (exit frame), the service refused (error frame), the host closed it, or the operator is
+    // signed out. Typing while disconnected goes nowhere.
+    // A connection can also die without the browser being told (Karl, 2026-12-07: the terminal stopped responding
+    // well before any status changed). The service announces a heartbeat (hb, in the ready frame): three missed
+    // beats are a lost connection, and so is no answer within 5 seconds to a probe, which is sent when the operator
+    // comes back to the window or types into a terminal that has gone quiet.
+    var ws = null; var lastId = null; var pos = 0; var everReady = false; var ended = false; var tries = 0; var timer = null;
+    var hb = 0; var lastFrame = 0; var quiet = null; var probe = null;
+    function unwatch() {
+      if (probe !== null) { clearTimeout(probe); probe = null; }
+      if (quiet !== null) { clearTimeout(quiet); quiet = null; }
+    }
+    function watch() { if (quiet !== null) clearTimeout(quiet); quiet = hb > 0 ? setTimeout(stale, hb * 3) : null; }
+    // Something arrived on the current connection.
+    function alive() { lastFrame = Date.now(); if (probe !== null) { clearTimeout(probe); probe = null; } watch(); }
+    // The connection closed, or is treated as closed.
+    function gone(sock) {
+      if (sock !== ws) return;
+      ws = null; h.ws = null; unwatch();
+      if (everReady && !ended) { retry(); return; }
       // A dropped socket must be SAID, not just attributed — but never over the error that explains it.
       if (state !== 'error') say('disconnected', '[x] disconnected — close tab to dismiss');
-    };
-    ws.onerror = function () { say('error', '[!] connection failed'); };
-    term.onData(function (d) { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'i', d: d })); });
-    if (term.onResize) term.onResize(function (s) { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'r', c: s.cols, r: s.rows })); });
+    }
+    // Silence: let go of the connection (close code 4001, for the service's log) and dial again.
+    function stale() { var sock = ws; if (!sock || ended) return; gone(sock); try { sock.close(4001); } catch (e) {} }
+    // Is the service still there? Any frame within 5 seconds is a yes.
+    function ask() {
+      if (hb === 0 || ended || probe !== null || !ws || ws.readyState !== 1) return;
+      send({ t: 'p' });
+      probe = setTimeout(stale, 5000);
+    }
+    // The operator is looking again: a pending retry is made now, an open connection is asked.
+    function back() {
+      if (ended) return;
+      if (timer !== null) { clearTimeout(timer); timer = null; attempt(); return; }
+      ask();
+    }
+    function onVisible() { if (!document.hidden) back(); }
+    function send(frame) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(frame)); }
+    function dialUrl() {
+      if (lastId === null) return wsUrl;
+      var parts = wsUrl.split('?'); var qs = [];
+      if (parts.length > 1) parts[1].split('&').forEach(function (kv) { if (kv.indexOf('session=') !== 0 && kv.indexOf('from=') !== 0) qs.push(kv); });
+      qs.push('session=' + encodeURIComponent(lastId)); qs.push('from=' + pos);
+      return parts[0] + '?' + qs.join('&');
+    }
+    // A plain GET of the terminal's own address passes the same sign-in check as the WebSocket and dials nothing:
+    // 401 or 403 means signed out (a failed WebSocket handshake never shows its HTTP status to the page).
+    function signedOut(cb) {
+      if (!window.fetch) { cb(false); return; }
+      window.fetch(wsUrl.replace(/^ws/, 'http').split('?')[0], { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } })
+        .then(function (r) { cb(r.status === 401 || r.status === 403); }, function () { cb(false); });
+    }
+    function attempt() {
+      signedOut(function (out) {
+        if (ended) return;
+        if (out) { ended = true; say('error', '[!] signed out — sign in again, then reload this page'); return; }
+        dial();
+      });
+    }
+    function retry() {
+      tries++;
+      say('loading', '[~] connection lost — reconnecting (try ' + tries + ')…');
+      timer = setTimeout(function () { timer = null; attempt(); }, Math.min(1000 * Math.pow(2, tries - 1), 30000));
+    }
+    function dial() {
+      var sock = new WebSocket(dialUrl()); ws = sock; h.ws = sock;
+      watch(); // a redial that never answers is a dead connection too
+      sock.onmessage = function (ev) {
+        if (sock !== ws) return; // an abandoned connection
+        var f; try { f = JSON.parse(ev.data); } catch (e) { return; }
+        if (f.t === 'ready') {
+          // Another terminal behind the same address (the old one ended): its first output redraws everything.
+          // (A full reset as ESC c in the write queue, so it stays in order with output that is still queued.)
+          if (everReady && f.id !== lastId) term.write('\\x1bc');
+          say('connected', (everReady ? '[✓] reconnected to ' : '[✓] connected to ') + hooks.label + (renderer === 'software' ? PANTHEON_SOFTWARE_NOTE : ''));
+          everReady = true; tries = 0;
+          if (typeof f.id === 'string') lastId = f.id;
+          pos = typeof f.pos === 'number' ? f.pos : 0;
+          hb = typeof f.hb === 'number' && f.hb > 0 ? f.hb : 0; // a service that announces none is never judged by its silence
+          // The first fit ran before the socket was open, so tell the PTY the size explicitly now.
+          h.fit();
+          send({ t: 'r', c: term.cols, r: term.rows });
+          if (hooks.onReady && typeof f.id === 'string') hooks.onReady(f.id); // never replay ?session=undefined
+        }
+        else if (f.t === 'o') {
+          if (typeof f.d !== 'string') return;
+          pos += f.d.length;
+          // BUGS #96: output this page did not get live is drawn, never answered: a replayed scrollback (it still
+          // holds the queries tmux sent when its client attached) and output missed while reconnecting (review R1-2:
+          // tmux hands a late answer to the shell as keys). xterm answers a query while it parses it, and the write
+          // callback runs after that.
+          // A replay is not preceded by a reset (review R1-1): a reset would drop what tmux set when it attached
+          // (alternate screen, bracketed paste) while tmux still believes it set. The remote is made to repaint
+          // instead, by a size change and back, which is what puts the screen right.
+          if (f.replay === true || f.missed === true) {
+            replaying++; term.write(f.d, function () { replaying--; });
+            if (f.replay === true) { send({ t: 'r', c: term.cols, r: Math.max(term.rows - 1, 1) }); send({ t: 'r', c: term.cols, r: term.rows }); }
+          }
+          else term.write(f.d);
+        }
+        else if (f.t === 'x') { ended = true; say('disconnected', '[x] disconnected — close tab to dismiss'); }
+        else if (f.t === 'e') { ended = true; say('error', typeof f.m === 'string' ? '[!] ' + f.m : '[!] connection error'); }
+        if (ended) unwatch(); else alive();
+      };
+      sock.onclose = function () { gone(sock); };
+      sock.onerror = function () {
+        if (sock !== ws) return;
+        if (!everReady) say('error', '[!] connection failed'); // a reconnect that fails is retried by onclose
+      };
+    }
+    dial();
+    window.addEventListener('focus', back); window.addEventListener('online', back);
+    document.addEventListener('visibilitychange', onVisible);
+    term.onData(function (d) {
+      if (replaying !== 0) return;
+      send({ t: 'i', d: d });
+      if (Date.now() - lastFrame > 2000) ask(); // typing into a terminal that has gone quiet
+    });
+    if (term.onResize) term.onResize(function (s) { send({ t: 'r', c: s.cols, r: s.rows }); });
     if (hooks.onTitle && term.onTitleChange) term.onTitleChange(function (t) { hooks.onTitle(t); });
     // The host leaves for good: end the broker-side terminal, drop the socket, free the engine.
     h.close = function () {
+      ended = true;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      unwatch();
+      window.removeEventListener('focus', back); window.removeEventListener('online', back);
+      document.removeEventListener('visibilitychange', onVisible);
       if (h.ro) h.ro.disconnect();
-      try { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'c' })); } catch (e) {}
+      try { send({ t: 'c' }); } catch (e) {}
       try { ws.close(); } catch (e) {}
       try { if (term.dispose) term.dispose(); } catch (e) {}
     };

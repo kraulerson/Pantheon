@@ -91,12 +91,10 @@ ${TERMINAL_OPEN_JS}
   }
   function closeTab(id) {
     var t = tabs[id]; if (!t) return;
-    if (t.ro) t.ro.disconnect();
     // Explicit close ENDS the session server-side (BUGS #33): a closed tmux tab must not leave a
-    // ghost tmux client attached on the machine. A dropped socket (no frame) only detaches.
-    try { if (t.ws && t.ws.readyState === 1) t.ws.send(JSON.stringify({ t: 'c' })); } catch (e) {}
-    try { if (t.ws) t.ws.close(); } catch (e) {}
-    try { if (t.term && t.term.dispose) t.term.dispose(); } catch (e) {}
+    // ghost tmux client attached on the machine. A dropped socket (no frame) only detaches. The terminal's own
+    // close() does it on its CURRENT connection and stops any reconnect (BUGS #99).
+    if (t.close) t.close();
     if (t.btn.parentNode) t.btn.parentNode.removeChild(t.btn);
     if (t.panel.parentNode) t.panel.parentNode.removeChild(t.panel);
     delete tabs[id];
@@ -138,7 +136,7 @@ ${TERMINAL_OPEN_JS}
       hidden: function () { return t.panel.hidden; },
       status: function (state, text) { status.setAttribute('data-state', state); status.textContent = text; }
     });
-    if (h.term) { t.term = h.term; t.fit = h.fit; t.ro = h.ro; t.ws = h.ws; }
+    if (h.term) { t.fit = h.fit; t.close = h.close; }
     return t;
   }
   function openChatTab(label) {

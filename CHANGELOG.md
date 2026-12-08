@@ -19,6 +19,84 @@ for handoff clarity. Categories are ordered by impact severity.
 
 ## [Unreleased]
 
+<!-- UAT-7 remediation: BUGS #89, #92 to #99 (Karl's rulings F2, G1, I1, J2, P1, Q4 and S1, 2026-12-07) -->
+
+### Security
+- 2026-12-07 **A reattached terminal no longer types into the machine's shell (BUGS #96).** After a page reload the
+  shell drawer reattached to its terminal and the shell received characters nobody typed (`0cclear: command not
+  found`). The service replays its scrollback to a reattaching browser; the scrollback still holds the questions
+  tmux asked when its client attached; a fresh browser terminal answered them a second time; tmux, which already had
+  its answers, passed them to the shell as keys. The replayed scrollback is now marked (`replay: true`, for every
+  client after the first), and so is output a reconnecting page missed (`missed: true`); the page draws both and
+  sends nothing to the machine while it does. Reproduced and checked with
+  a real xterm in headless Chrome against a local tmux: `1;2c0;276;0c` at the prompt after one reload before, a
+  clean prompt and no unsolicited input after two reloads.
+
+### Fixed
+- 2026-12-07 **A terminal whose connection breaks reconnects by itself (BUGS #99).** Karl: "I keep getting a
+  disconnected on the webpage when I'm working", and later "the terminal will no longer respond and I won't even
+  have the connection lost". The page now dials again after 1, 2, 4, 8 and 16 seconds, then every 30, and says
+  `[~] connection lost — reconnecting (try N)…`. It asks for its terminal by id together with the amount of output
+  it already has, so the service sends only what was missed and the screen is kept. When more was missed than the
+  service keeps (64 KiB), it gets the last 64 KiB with no reset of the terminal, so what tmux set up at attach
+  (alternate screen, bracketed paste) stays, and tmux is made to repaint by a size change and back. When the old
+  terminal is gone it gets a fresh one behind the same address: for a tmux tab the same session, for a plain
+  terminal tab (no tmux) a new shell, because its old one ended after 2 minutes without a browser. It stops when the shell ended, the service refused, the tab was
+  closed, or a plain request to the terminal's address answers 401 or 403 (signed out). A connection that dies
+  without the browser being told is noticed too: the service sends a heartbeat every 15 seconds, three missed
+  beats count as lost, and the page asks "are you there?" (5 seconds to answer) when the window gets the focus
+  back, the tab becomes visible, the browser comes back online, or the operator types into a terminal that has
+  been quiet for 2 seconds. Keys typed into a dead connection before it is noticed are lost. The standalone
+  terminal page now uses the same code as the console and the harness tabs. Checked with a real xterm in headless
+  Chrome against a local tmux: a dropped connection, a terminal that was gone, a silently dead connection noticed
+  6.0 s after a keystroke and 45.5 s after it went silent with no event. Not yet run against a real SSH session or
+  through the two proxies.
+- 2026-12-07 **A console reply is no longer added to text already in Claude's input line (BUGS #98).** Reproduced
+  with the delivery script's own three tmux steps: `B1` typed in the input line, `B1` sent, `B1B1` received. Before
+  it pastes, the script now reads the input line and refuses when it holds typed text (`⚠ not sent — the session's
+  input line already holds text…`); your reply stays in the box. Grey text there (Claude's hint on an empty line, a
+  suggested reply) does not count as typed (Karl S1). A new button, **Send Enter only**, sends the Enter key and
+  nothing else after the same checks, so text that is already there can be accepted; it is on while the box is
+  empty, it is refused when nothing is typed in that line (`⚠ nothing to accept…`: Enter would do nothing there),
+  and it is not offered on a commit approval, whose confirmation is typed. Checked end to end with the real
+  script against a throwaway Claude session: a send onto an empty line arrived, a send onto `B1` was refused and
+  left `B1` untouched, Enter only then submitted `B1`. Not established: how a grey suggested reply combines with a
+  pasted one (none appeared in the throwaway session).
+- 2026-12-07 **A collapsed card keeps its mark and its age at any width (BUGS #93).** The one-line head of a
+  collapsed card cut its tail, which is the mark (`! WAITING FOR YOU`, `REPLY` and six more) and the age, when the project name was long
+  or the window narrow, so a card that needs the operator was told apart by colour alone. The head is now a
+  three-column grid: the name shrinks and is cut with an ellipsis, the mark and the age keep their width. The
+  line becomes two under 860 px (it was 760), because with that floor one line no longer fitted between 761 and
+  about 825 px. Measured in headless Chrome at fifteen widths (390 to 1728 px, eleven of them between 760 and
+  900) and eight name lengths: every mark and age fully visible, no sideways overflow.
+- 2026-12-07 **Reading the session's screen with the keyboard keeps the card open (BUGS #94).** The masked screen
+  text is a Tab stop but had no focus key, so a redraw dropped the keyboard from it and the card could collapse
+  while it was being read. It now carries one like every other stop in the card.
+- 2026-12-07 **Closing the last project of a machine that is gone falls back to All machines (BUGS #95).** The page
+  stayed scoped to a machine that no longer had a tab.
+
+### Infrastructure
+- 2026-12-07 **The service logs a terminal's life, and the admin entrance has an access log (BUGS #99).** One line
+  each for `terminal.attached` (with `resume`: none, reattached or expired), `terminal.detached` (with the
+  WebSocket close code; 4001 is a connection the page gave up on as silent) and `terminal.ended` (with the cause:
+  the browser's close frame, the 2-minute grace, the remote side, or the service). These lines carry only the
+  first 8 characters of a terminal's reconnect id; the proxy's access log records the request address, which
+  holds the whole id on a reattach (the id opens nothing without an operator session). `deploy/Caddyfile` gets `log` on the `:8443` site; the chat site already
+  had it. On 2026-12-07 a drop could not be traced on any hop because none of this existed on the live build.
+- 2026-12-07 **The admin unit in the repository starts after Docker (BUGS #89, repository half).**
+  `deploy/systemd/pantheon-admin.service` now says `After=network-online.target docker.service`, as the drop-in on
+  VM 1093 has since 2026-11-28. Ordering only. The drop-in can be taken out once the unit is reinstalled at the
+  next deploy (`deploy/README.md` has the line). One boot without the failed start was seen on 2026-12-08 02:10
+  UTC, with the drop-in: the service started once, right after Docker, with no restart.
+- 2026-12-07 **The dependency floors test covers the three packages of BUGS #92.** `ws`, `cross-spawn` and
+  `minimatch` have a floor in both services' `test/dependency-floors.test.ts`, so a lockfile that falls back below
+  the patched versions fails a test.
+- 2026-12-07 **The session-start MCP check is in the repository (BUGS #97).** `scripts/session-mcp-gate.sh`, the
+  script this project's hook configuration names, was missing, so the check that blocks Write and Edit until
+  `qdrant-find` and Context7 were called never ran. It is the script of this project's framework generation, copied
+  from a sibling project. Residual: it reads `.claude/tool-usage.json` relative to the working folder, so it does
+  not block when that folder is not the repository root.
+
 <!-- BUGS #92: three advisories published after 2026-11-30 turned the dependency audit red (Karl A1, 2026-12-07) -->
 
 ### Security

@@ -85,7 +85,7 @@ describe("renderTerminalTab — fills the window (fit addon) — operator report
     expect(html).toMatch(/ResizeObserver/);
     expect(html).toMatch(/addEventListener\("resize"/);
     // the fitted size is sent when the broker says ready
-    expect(html).toMatch(/t: "r", c: term\.cols, r: term\.rows/);
+    expect(html).toMatch(/t: 'r', c: term\.cols, r: term\.rows/);
   });
 });
 

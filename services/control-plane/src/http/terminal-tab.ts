@@ -11,7 +11,7 @@
 import { withBase } from "./base-path.js";
 import { pageHead } from "./theme.js";
 import { withBuild } from "./build-id.js";
-import { TERMINAL_OPTIONS_JS, TERMINAL_CLIPBOARD_JS, TERMINAL_ADDONS_JS } from "./terminal-client.js";
+import { TERMINAL_CLIPBOARD_JS, TERMINAL_ADDONS_JS, TERMINAL_OPEN_JS } from "./terminal-client.js";
 
 export interface TerminalTabModel {
   readonly logicalName?: string;
@@ -92,7 +92,7 @@ ${pageHead(base)}
   <span id="state-connected" class="status" data-state="connected" role="status" aria-live="polite" hidden><span class="glyph">[✓]</span> connected to ${esc(
     logicalName
   )}</span>
-  <span id="state-disconnected" class="status" data-state="disconnected" role="status" aria-live="polite" hidden><span class="glyph">[x]</span> disconnected — reconnect?</span>
+  <span id="state-disconnected" class="status" data-state="disconnected" role="status" aria-live="polite" hidden><span class="glyph">[x]</span> disconnected — close tab to dismiss</span>
   <span id="state-error" class="status banner-error" data-state="error" role="alert" hidden><span class="glyph">[!]</span> <span id="error-msg">Terminal error</span></span>
 </header>
 <div id="terminal" role="application" aria-label="Claude CLI terminal for ${esc(logicalName)}"></div>
@@ -103,51 +103,26 @@ ${pageHead(base)}
 <script>
 (function () {
   var WS_PATH = ${jsString(wsPath)};
+  var LABEL = ${jsString(logicalName)};
   var states = ["loading", "connected", "disconnected", "error"];
-  function setState(s, msg) {
+  // The shared bootstrap gives the whole status text, glyph first (CC1); each state keeps its own element.
+  function setState(s, text) {
     states.forEach(function (k) {
       var el = document.getElementById("state-" + k);
-      if (el) el.hidden = (k !== s);
+      if (!el) return;
+      el.hidden = (k !== s);
+      if (k === s && text) el.textContent = text;
     });
-    if (s === "error" && msg) { var m = document.getElementById("error-msg"); if (m) m.textContent = msg; }
   }
 ${TERMINAL_CLIPBOARD_JS}
 ${TERMINAL_ADDONS_JS}
-  var term = new window.Terminal(${TERMINAL_OPTIONS_JS});
-  // Fit the grid to the page (operator report 2026-08-27: the 80×24 default filled ~60% of the width and never grew).
-  var fit = new window.FitAddon.FitAddon();
-  term.loadAddon(fit);
-  var host = document.getElementById("terminal");
-  term.open(host);
-  fit.fit();
-  if (window.ResizeObserver) new window.ResizeObserver(function () { fit.fit(); }).observe(host);
-  window.addEventListener("resize", function () { fit.fit(); });
-  var renderer = pantheonLoadAddons(term); // OSC-52 clipboard + GPU renderer (operator report 2026-08-30)
-  if (host.setAttribute) host.setAttribute("data-renderer", renderer);
-  pantheonWireClipboard(term, host); // selection, wheel + copy chords (2026-08-29, BUGS #84)
+${TERMINAL_OPEN_JS}
+  // The one bootstrap every hosted terminal goes through (BUGS #99): this page used to carry its own copy of the
+  // socket wiring, so it neither reconnected nor ignored the queries in a replayed scrollback (BUGS #96).
   var url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + WS_PATH;
-  var ws = new WebSocket(url);
-  setState("loading");
-  ws.onmessage = function (ev) {
-    var f; try { f = JSON.parse(ev.data); } catch (e) { return; }
-    if (f.t === "ready") {
-      setState("connected");
-      if (renderer === "software") {
-        var c = document.getElementById("state-connected");
-        if (c) c.textContent = c.textContent + PANTHEON_SOFTWARE_NOTE;
-      }
-      fit.fit();
-      // The first fit ran before the socket was open — tell the PTY the size explicitly now.
-      if (ws.readyState === 1) ws.send(JSON.stringify({ t: "r", c: term.cols, r: term.rows }));
-    }
-    else if (f.t === "o") term.write(f.d);
-    else if (f.t === "x") setState("disconnected");
-    else if (f.t === "e") setState("error", f.m);
-  };
-  ws.onclose = function () { setState("disconnected"); };
-  ws.onerror = function () { setState("error", "connection failed"); };
-  term.onData(function (d) { if (ws.readyState === 1) ws.send(JSON.stringify({ t: "i", d: d })); });
-  term.onResize(function (sz) { if (ws.readyState === 1) ws.send(JSON.stringify({ t: "r", c: sz.cols, r: sz.rows })); });
+  var h = pantheonOpenTerminal(document.getElementById("terminal"), url, { label: LABEL, status: setState });
+  // Fit the grid to the page (operator report 2026-08-27: the 80×24 default filled ~60% of the width and never grew).
+  window.addEventListener("resize", function () { if (h.fit) h.fit(); });
 })();
 </script>
 </body>

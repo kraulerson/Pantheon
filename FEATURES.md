@@ -68,7 +68,20 @@ replaced client is told its view ended). The `attachSocket` bridge speaks a smal
 protocol and forwards **only** operator keystrokes to the PTY (never recalled `trusted:false`
 content — closes the TM-020 RCE concern). `openTerminalForMachine` fails closed on
 unknown/unprovisioned/disabled machines before dialing. Exposed as `GET /terminal/:logicalName`.
-**Key Interfaces:** `src/devmachine/terminal-gateway.ts`, `src/http/routes/terminal.ts`.
+**UAT-7 (2026-12-07, BUGS #96 and #99):** the scrollback sent to every client after the first is marked
+`replay: true`, output a reconnecting page missed is marked `missed: true`, and the page sends nothing to the
+PTY while it draws either, so a browser terminal no longer answers tmux's attach-time queries a second time or
+too late. A replay is drawn without resetting the terminal and the remote is made to repaint (a size change and
+back), so tmux's own setup (alternate screen, bracketed paste) survives. The ready frame carries `pos` (the output
+position the client counts from) and `hb` (the heartbeat, 15 s); a reconnecting page asks with
+`?session=<id>&from=<n>` and gets exactly the output it missed, or the whole scrollback as a replay when
+it is further behind than the scrollback reaches. An open socket gets `{t:"h"}` every
+15 s and an immediate one in answer to a probe `{t:"p"}`. The route logs `terminal.attached`,
+`terminal.detached` (with the close code) and `terminal.ended` (with the cause). The page side
+(`pantheonOpenTerminal` in `src/http/terminal-client.ts`, used by the console, the harness tabs and the
+standalone terminal page) reconnects with backoff and treats three missed beats or an unanswered probe
+as a lost connection.
+**Key Interfaces:** `src/devmachine/terminal-gateway.ts`, `src/http/routes/terminal.ts`, `src/http/terminal-client.ts`.
 **Related ADRs:** ADR-0005.
 **Test Coverage:** Unit (`terminal-gateway.test.ts` — scrollback, attach/detach reconnect, frame
 parsing, registry eviction, openTerminal fail-closed); integration (`terminal-route.test.ts` — real
@@ -562,4 +575,10 @@ Bible §4, §5, §7, §9 C.9. Audit: `docs/security-audits/maestro-console-f2-se
   `procStart` with the live process (BUGS).
 - **Reload:** a reload does not restore the selected machine, project, view or drawer; terminals
   re-attach when you reopen them.
+- **Input line check (UAT-7, BUGS #98):** a reply is refused when Claude's input line already holds typed
+  text, and **Send Enter only** accepts what is there (refused when nothing is typed there; not offered on a
+  commit approval). Grey text in
+  that line does not count as typed; how a grey suggested reply combines with a pasted one is not
+  established. A pane in which no input line is found is treated as empty, so the reply is pasted as
+  before.
 - **Desktop only:** the Claude-session view and the shell drawer need a window at least 900 px wide.

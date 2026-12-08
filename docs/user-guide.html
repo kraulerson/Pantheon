@@ -209,6 +209,16 @@ sidebar — hiding it gives the terminal the full width — and the page remembe
 <p>Sessions open as tabs along the top; close one with its ✕. Each state is spelled out in words,
 never by colour alone.</p>
 
+<p id="reconnect">A terminal that loses its connection says <em>[~] connection lost — reconnecting (try
+N)…</em> and dials again by itself, after 1, 2, 4, 8 and 16 seconds and then every 30. Your work is not
+lost when it runs in a tmux session: that lives on the machine, and the screen is kept (after a long gap
+with a lot of output tmux repaints it). A plain terminal tab with no tmux survives a break of up to 2
+minutes; after that its shell has ended and the tab gets a new one. It also notices a connection that died
+without saying so: after 45 seconds of silence, or within about 5 seconds of you coming back to the
+window or typing. Keys typed in that gap are lost, so type them again once it says <em>[✓] reconnected</em>.
+It stops and says why when the shell ended (<em>[x] disconnected</em>), when the harness refused, or when
+you are signed out (<em>[!] signed out — sign in again, then reload this page</em>).</p>
+
 <h3 id="copying">Selecting and copying text in a terminal</h3>
 
 <p><strong>Drag across the text</strong> you want, as in any terminal: a plain drag highlights it,
@@ -397,8 +407,14 @@ use, so a new session appears by itself.</p>
 and never quietly changes it. An empty reply, one over 4,096 bytes, text that is not valid UTF-8, and
 text with control characters or the Escape character are all turned away with a message. Before it
 types, the harness also looks at the session on the machine again. The session must still be the same
-one, the process must be alive, no permission or trust menu may be on its screen and tmux must not be in
-copy mode. If anything is different it refuses and sends nothing.</p>
+one, the process must be alive, no permission or trust menu may be on its screen, tmux must not be in
+copy mode and Claude's own input line must not already hold typed text (your reply would be added to it).
+If anything is different it refuses and sends nothing.</p>
+<p><strong>Send Enter only</strong>, next to Submit, sends the Enter key and nothing else, after the same
+checks. Use it to accept text that already sits in Claude's input line. It is on while the box is empty,
+it refuses when nothing is typed in that line (Enter would do nothing there), and it is not offered on a
+commit approval, whose confirmation you type. Look at the session first
+(<strong>Open Claude session</strong>): Enter submits whatever is in that line.</p>
 <p>A card whose session is showing a prompt has its box switched off with the words
 <em>the session is showing a prompt — answer it in the Claude session</em>. A machine shell, an ended
 session and a session that is not in tmux have their boxes switched off too, with the reason
@@ -408,7 +424,8 @@ session and a session that is not in tmux have their boxes switched off too, wit
 <table>
   <tr><th>The line under the box says</th><th>It means, and what to do</th></tr>
   <tr><td><strong>✓ answered by you, HH:MM</strong> or <strong>✓ sent — waiting for the session, HH:MM</strong></td>
-      <td>Your text was typed into the session and Enter was pressed. The card is marked answered only when its reply was asking you something, and so is the session's latest card when that one asks.</td></tr>
+      <td>Your text was typed into the session and Enter was pressed (after Send Enter only: Enter was
+          pressed on the text that was already typed there). The card is marked answered only when its reply was asking you something, and so is the session's latest card when that one asks.</td></tr>
   <tr><td><strong>… queued — the session is busy, HH:MM</strong></td>
       <td>Claude was busy. Your text is waiting in its input and has not been read yet. Nothing more to do.</td></tr>
   <tr><td><strong>⚠ The session this card came from has ended or was cleared</strong></td>
@@ -418,6 +435,15 @@ session and a session that is not in tmux have their boxes switched off too, wit
   <tr><td><strong>⚠ the session is in copy mode — press q in the Claude session, then Submit again</strong></td>
       <td>tmux was scrolling or selecting in that pane, which would swallow the Enter. Press <kbd>q</kbd> in
           the Claude session, then press Submit again.</td></tr>
+  <tr><td><strong>⚠ not sent — the session's input line already holds text. Look at the Claude session, then clear it there or use Send Enter only</strong></td>
+      <td>Something is already typed in Claude's input line, and a reply would be added to it (<em>A1</em>
+          arriving as <em>A1A1</em>). Nothing was sent; your text is still in the box. Open the Claude session
+          and look. To accept what is there, empty the box and press <strong>Send Enter only</strong>. To send
+          your own reply, clear the line in the Claude session and press Submit again. Claude's grey hint on
+          an empty line does not count as text.</td></tr>
+  <tr><td><strong>⚠ nothing to accept — nothing is typed in the session's input line, so Enter was not sent</strong></td>
+      <td>You pressed Send Enter only, and Claude's input line holds no typed text. Nothing was sent and the
+          card is unchanged. Type your reply in the box and press Submit.</td></tr>
   <tr><td><strong>✕ Send failed — the text is still in the box</strong></td>
       <td>The text did not go in. Try again.</td></tr>
   <tr><td><strong>⚠ Could not confirm the send — check the Claude session before sending again</strong></td>
@@ -978,6 +1004,11 @@ restart the piece it belongs to.</p>
       <td>See the table in <a href="#devmachine">section 6</a>.</td></tr>
   <tr><td>A terminal will not open</td>
       <td>The machine must be both provisioned <em>and</em> enabled. Check both words on its row.</td></tr>
+  <tr><td>A terminal keeps saying <em>connection lost — reconnecting</em></td>
+      <td>It retries by itself (see <a href="#reconnect">section 4</a>). If it never comes back, check the
+          console is running. The harness journal has a line for every terminal that was attached,
+          detached (with a close code) and ended (with the cause):
+          <code>journalctl -u pantheon-admin@pantheon | grep terminal.</code></td></tr>
   <tr><td>A button does nothing</td>
       <td>If it is Edit or Remove, that is bug #19 — not your fault, not yet built.</td></tr>
   <tr><td>The Console says <em>Console disabled</em></td>

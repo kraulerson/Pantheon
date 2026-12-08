@@ -551,7 +551,7 @@ describe("terminal WebSocket route — machine shell (?shell=1, F2 Task 7)", () 
     const ready = await open("/terminal/mac-studio?shell=1");
     const id = String(ready["id"]);
     expect(append).toHaveBeenCalledTimes(2);
-    expect(await open(`/terminal/mac-studio?shell=1&session=${id}`)).toEqual({ t: "ready", id });
+    expect(await open(`/terminal/mac-studio?shell=1&session=${id}`)).toEqual({ t: "ready", id, pos: 0, hb: 15000 });
     const other = await open(`/terminal/mac-studio?session=${id}`);
     expect(other["t"]).toBe("e");
     expect(String(other["m"])).toMatch(/does not belong/i);
@@ -740,5 +740,134 @@ describe("terminal WebSocket route — terminal.open_failed carries the ssh2 lev
     } finally {
       rmSync(keyDir, { recursive: true, force: true });
     }
+  });
+});
+
+// BUGS #99: "I keep getting a disconnected on the webpage" could not be explained, because the service logged
+// nothing for a terminal that was attached, detached or ended.
+describe("terminal WebSocket route — a terminal's life is logged (BUGS #99)", () => {
+  /** A session whose close() is observed, as a real SSH stream's is. */
+  function closingSession(): TerminalSession {
+    const closeCbs: Array<() => void> = [];
+    return { write: () => {}, onData: () => {}, onClose: (cb) => void closeCbs.push(cb), resize: () => {}, close: () => closeCbs.forEach((cb) => cb()) };
+  }
+  async function mount(): Promise<{ infos: Array<Record<string, unknown>>; of: (event: string) => Array<Record<string, unknown>> }> {
+    const infos: Array<Record<string, unknown>> = [];
+    const log: PollerLogger = { info: (obj: unknown) => void infos.push(obj as Record<string, unknown>), warn: () => {}, error: () => {} };
+    app = Fastify();
+    await registerTerminalRoute(app, { registry: provisionedRegistry(true), terminals: new TerminalRegistry(), connect: vi.fn(async () => closingSession()), log });
+    await app.ready();
+    return { infos, of: (event) => infos.filter((i) => i["event"] === event) };
+  }
+  async function open(url: string): Promise<{ client: Awaited<ReturnType<FastifyInstance["injectWS"]>>; id: string }> {
+    const q = frameQueue();
+    const client = await app!.injectWS(url, {}, { onInit: (ws) => ws.on("message", q.push) });
+    const ready = await q.next();
+    return { client, id: String(ready["id"]) };
+  }
+
+  it("logs an attach with the machine and a short terminal tag, never the whole reconnect id", async () => {
+    const { infos, of } = await mount();
+    const { client, id } = await open("/terminal/mac-studio");
+    expect(of("terminal.attached")).toEqual([
+      expect.objectContaining({ event: "terminal.attached", machine: "mac-studio", shell: false, terminal: id.slice(0, 8), resume: "none" })
+    ]);
+    expect(typeof of("terminal.attached")[0]!["correlationId"]).toBe("string");
+    expect(JSON.stringify(infos)).not.toContain(id);
+    client.close();
+  });
+
+  it("logs the WebSocket close code when the browser side goes away", async () => {
+    const { of } = await mount();
+    const { client, id } = await open("/terminal/mac-studio");
+    client.terminate(); // the connection drops with no closing handshake: what a network break looks like
+    await waitFor(() => of("terminal.detached").length === 1);
+    expect(of("terminal.detached")[0]).toEqual(expect.objectContaining({ machine: "mac-studio", terminal: id.slice(0, 8), closeCode: 1006 }));
+  });
+
+  it("says whether a session id was reattached or had expired", async () => {
+    const { of } = await mount();
+    const first = await open("/terminal/mac-studio");
+    first.client.terminate();
+    await waitFor(() => of("terminal.detached").length === 1);
+    const again = await open(`/terminal/mac-studio?session=${first.id}`);
+    const fresh = await open("/terminal/mac-studio?session=00000000-0000-4000-8000-000000000000");
+    expect(of("terminal.attached").map((i) => i["resume"])).toEqual(["none", "reattached", "expired"]);
+    expect(again.id).toBe(first.id);
+    again.client.close();
+    fresh.client.close();
+  });
+
+  it("logs a terminal's end once, however often a browser reattached to it", async () => {
+    const { of } = await mount();
+    const first = await open("/terminal/mac-studio");
+    first.client.terminate();
+    await waitFor(() => of("terminal.detached").length === 1);
+    const again = await open(`/terminal/mac-studio?session=${first.id}`);
+    again.client.send(JSON.stringify({ t: "c" }));
+    await waitFor(() => of("terminal.ended").length >= 1);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(of("terminal.ended")).toHaveLength(1);
+    again.client.close();
+  });
+
+  it("logs why a terminal ended", async () => {
+    const { of } = await mount();
+    const { client, id } = await open("/terminal/mac-studio");
+    client.send(JSON.stringify({ t: "c" }));
+    await waitFor(() => of("terminal.ended").length === 1);
+    expect(of("terminal.ended")[0]).toEqual(expect.objectContaining({ machine: "mac-studio", shell: false, terminal: id.slice(0, 8), cause: "client_closed" }));
+    client.close();
+  });
+});
+
+describe("terminal WebSocket route — a reconnecting browser resumes where it was (BUGS #99)", () => {
+  async function mount(): Promise<{ session: () => ReturnType<typeof fakeSession>; connect: ReturnType<typeof vi.fn> }> {
+    let session: ReturnType<typeof fakeSession> | undefined;
+    const connect = vi.fn(async () => (session = fakeSession()));
+    app = Fastify();
+    await registerTerminalRoute(app, { registry: provisionedRegistry(true), terminals: new TerminalRegistry(), connect, log: QUIET });
+    await app.ready();
+    return { session: () => session!, connect };
+  }
+  /** A first client that received "abc" and then dropped; "def" was produced while nobody was attached. */
+  async function droppedAfterAbc(session: () => ReturnType<typeof fakeSession>): Promise<string> {
+    const q = frameQueue();
+    const client = await app!.injectWS("/terminal/mac-studio", {}, { onInit: (ws) => ws.on("message", q.push) });
+    const ready = await q.next();
+    expect(ready).toEqual({ t: "ready", id: ready["id"], pos: 0, hb: 15000 });
+    session().emitData("abc");
+    expect(await q.next()).toEqual({ t: "o", d: "abc" });
+    client.terminate();
+    await new Promise((r) => setTimeout(r, 50)); // the service sees the drop and detaches
+    session().emitData("def");
+    return String(ready["id"]);
+  }
+
+  it("answers ?session=<id>&from=<n> with the position and exactly the missed output", async () => {
+    const { session } = await mount();
+    const id = await droppedAfterAbc(session);
+    const q = frameQueue();
+    const client = await app!.injectWS(`/terminal/mac-studio?session=${id}&from=3`, {}, { onInit: (ws) => ws.on("message", q.push) });
+    expect(await q.next()).toEqual({ t: "ready", id, pos: 3, hb: 15000 });
+    expect(await q.next()).toEqual({ t: "o", d: "def", missed: true });
+    client.close();
+  });
+
+  it.each(["x", "-1", "1e3", "3.0", "99999999999999999999"])("treats from=%s as no position: the scrollback is replayed", async (from) => {
+    const { session } = await mount();
+    const id = await droppedAfterAbc(session);
+    const q = frameQueue();
+    const client = await app!.injectWS(`/terminal/mac-studio?session=${id}&from=${from}`, {}, { onInit: (ws) => ws.on("message", q.push) });
+    expect(await q.next()).toEqual({ t: "ready", id, pos: 0, hb: 15000 });
+    expect(await q.next()).toEqual({ t: "o", d: "abcdef", replay: true });
+    client.close();
+  });
+
+  it("a plain GET of the terminal address dials nothing and is no 401 or 403 (the browser's signed-out probe)", async () => {
+    const { connect } = await mount();
+    const res = await app!.inject({ method: "GET", url: "/terminal/mac-studio", headers: { accept: "application/json" } });
+    expect(res.statusCode).toBe(404);
+    expect(connect).not.toHaveBeenCalled();
   });
 });

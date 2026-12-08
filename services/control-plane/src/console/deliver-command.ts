@@ -22,6 +22,9 @@
  *   option three columns in, under the ` ❯ ` cursor slot: menu-fixtures.ts); the pane is in no mode
  *   (`#{pane_in_mode}` is `0` — copy mode would swallow the paste and the Enter: triage 19). Any failure writes
  *   a refusal record and the text is never pasted.
+ * - BUGS #98: a paste is refused when Claude's input line already holds typed text (it would be added to it), and an
+ *   Enter-only plan sends the Enter key alone after the same checks: it accepts what that line holds, and is refused
+ *   when nothing is typed there.
  * - Writes: `tmux load-buffer`, `paste-buffer -p -d` (bracketed paste, buffer deleted; `delete-buffer` when the
  *   paste fails, so the reply never lingers in the tmux buffer list) and `send-keys Enter` on the verified pane
  *   only; no file is written, nothing under `~/.claude` is touched, `*.key` is never named.
@@ -58,8 +61,14 @@ export interface DeliverPlan {
   readonly procStart: string;
   readonly pid: number;
   readonly paneId: string;
-  /** Canonical base64 of the reply text: at most {@link SUBMIT_MAX_BYTES} decoded bytes. */
+  /** Canonical base64 of the reply text: at most {@link SUBMIT_MAX_BYTES} decoded bytes; "" for an Enter-only plan. */
   readonly textB64: string;
+  /**
+   * BUGS #98: send the Enter key alone, after the same checks as a paste: it accepts what Claude's input line
+   * already holds, and is refused when nothing is typed there. Nothing is decoded, loaded or pasted, and the plan
+   * carries no text.
+   */
+  readonly enterOnly?: boolean;
   /** `console-` + 8 lowercase hex digits: the tmux buffer name (`paste-buffer -d` deletes it). */
   readonly bufferId: string;
   /** History lines above the visible pane in each capture (`capture-pane -S -N`), 1 … 1000. */
@@ -97,6 +106,16 @@ const PROCESS_GONE = "process gone";
 const PANE_CHANGED = "pane no longer holds the session";
 /** Triage 19 (F-3): the pane is in a mode (copy mode), which would swallow the paste and the Enter. */
 export const PANE_IN_COPY_MODE = "pane in copy mode";
+/**
+ * BUGS #98: Claude's input line already holds typed text. A paste goes in at the cursor, so the reply would be added
+ * to it ("A1" arriving as "A1A1"); the script refuses instead, as it does for a menu.
+ */
+export const INPUT_LINE_HOLDS_TEXT = "input line holds text";
+/**
+ * BUGS #98 (review R1-3): an Enter-only send found nothing typed in Claude's input line. Enter does nothing there,
+ * so the script refuses instead of reporting a send that marked the card answered.
+ */
+export const INPUT_LINE_EMPTY = "input line is empty";
 const DECODE_FAILED = "base64 decode failed";
 const tmuxStep = (n: 1 | 2 | 3): string => `tmux step ${n}`;
 const KNOWN_DETAILS: ReadonlySet<string> = new Set([
@@ -108,6 +127,8 @@ const KNOWN_DETAILS: ReadonlySet<string> = new Set([
   PROCESS_GONE,
   PANE_CHANGED,
   PANE_IN_COPY_MODE,
+  INPUT_LINE_HOLDS_TEXT,
+  INPUT_LINE_EMPTY,
   DECODE_FAILED,
   tmuxStep(1),
   tmuxStep(2),
@@ -143,6 +164,24 @@ function assertTextB64(value: unknown): string {
 }
 
 /**
+ * `input_line_text` (BUGS #98): what is really typed into Claude's input line, read from `$tail_e` (a
+ * `capture-pane -e` tail, so colours are visible), with every blank removed: empty output means an empty line.
+ * - The input line is the LAST row that starts with Claude's input mark once leading colour codes are dropped; rows
+ *   of the transcript above it can start with the same mark.
+ * - Text from the first dim code (`ESC [ 2 m`) on is not typed: an empty line shows a grey hint (`Try "…"`), and a
+ *   completion is drawn dim after what was typed. Coloured text (a slash command) is typed text.
+ * - A pane with no such row reads as empty, so the paste goes on as it did before this check existed.
+ * Verified against rows captured from Claude Code 2.1.339 under tmux 3.6a, and run under /bin/sh by the tests (BSD
+ * and GNU `sed`: a basic regular expression, nothing else). `csi` and `dim` hold `ESC \[` and `ESC \[2m` ready for
+ * `sed`, which also keeps a doubled opening bracket (a bash-only test, to this suite's portability scan) out of the script.
+ */
+export const INPUT_LINE_TEXT_SH = String.raw`csi=$(printf '\033\\['); dim=$(printf '\033\\[2m'); nbsp=$(printf '\302\240')
+input_line_text() {
+  printf '%s\n' "$tail_e" | LC_ALL=C sed "s/^\($csi[0-9;]*m\)*//" | LC_ALL=C grep '^❯' | tail -n 1 |
+    LC_ALL=C sed "s/^❯//; s/$dim.*//; s/$csi[0-9;]*m//g; s/$nbsp//g" | tr -d ' \t\r'
+}`;
+
+/**
  * The nine steps of spec §6.6.4 over validated values. `String.raw` keeps the shell's own backslashes
  * (`\(`, `\|`, `'\n'`, `\"`) intact; the only `${…}` substitutions are the builder's. `result` writes the
  * record and exits 0, so every outcome is data and a non-zero exit means the script could not run.
@@ -154,8 +193,23 @@ function assertTextB64(value: unknown): string {
  *   would, and anything else (no answer — the pane went away) refuses as a changed target: fail closed.
  * - `payload` holds the base64 once; it is decoded twice — a dry run that only checks `base64 -d`'s exit status
  *   (no `pipefail` in POSIX sh), then the real pipeline into `load-buffer`, whose own status is checked.
+ * - BUGS #98: after every other check, the input line is read (see {@link INPUT_LINE_TEXT_SH}). A paste is refused
+ *   when it holds typed text. An Enter-only plan is refused when it holds none (Enter would do nothing); it has no
+ *   payload and no paste, and ends in the same `send-keys Enter`.
  */
 function deliverScript(plan: DeliverPlan, anchors: string): string {
+  const readInputLine = String.raw`${INPUT_LINE_TEXT_SH}
+tail_e=$(tmux capture-pane -p -e -J -S -${plan.tailLines} -t '${plan.paneId}' 2>/dev/null) || result refused_target_changed "${PANE_CHANGED}"
+typed=$(input_line_text)
+`;
+  const enter = String.raw`[ -n "$typed" ] || result refused_menu_visible "${INPUT_LINE_EMPTY}"
+`;
+  const paste = String.raw`[ -z "$typed" ] || result refused_menu_visible "${INPUT_LINE_HOLDS_TEXT}"
+payload() { printf '%s' '${plan.textB64}'; }
+payload | base64 -d >/dev/null 2>&1 || result failed "${DECODE_FAILED}"
+payload | base64 -d | tmux load-buffer -b ${plan.bufferId} - || result failed "${tmuxStep(1)}"
+tmux paste-buffer -p -d -b ${plan.bufferId} -t '${plan.paneId}' || { tmux delete-buffer -b ${plan.bufferId} 2>/dev/null; result failed "${tmuxStep(2)}"; }
+`;
   return String.raw`export LC_ALL=C
 ${BASE64_GUARD}
 command -v tmux >/dev/null 2>&1 || { echo "deliver: tmux not found" >&2; exit 126; }
@@ -196,11 +250,7 @@ for a in ${anchors}; do
 done
 mode=$(tmux display-message -p -t '${plan.paneId}' '#{pane_in_mode}' 2>/dev/null)
 case $mode in 0) ;; 1) result refused_menu_visible "${PANE_IN_COPY_MODE}" ;; *) result refused_target_changed "${PANE_CHANGED}" ;; esac
-payload() { printf '%s' '${plan.textB64}'; }
-payload | base64 -d >/dev/null 2>&1 || result failed "${DECODE_FAILED}"
-payload | base64 -d | tmux load-buffer -b ${plan.bufferId} - || result failed "${tmuxStep(1)}"
-tmux paste-buffer -p -d -b ${plan.bufferId} -t '${plan.paneId}' || { tmux delete-buffer -b ${plan.bufferId} 2>/dev/null; result failed "${tmuxStep(2)}"; }
-tmux send-keys -t '${plan.paneId}' Enter || result failed "${tmuxStep(3)}"
+${readInputLine}${plan.enterOnly === true ? enter : paste}tmux send-keys -t '${plan.paneId}' Enter || result failed "${tmuxStep(3)}"
 sleep 0.5
 after=$(printf '%s\n' "$(capture)" | hash16)
 result sent ""`;
@@ -217,12 +267,14 @@ export function buildDeliverCommand(plan: DeliverPlan): RemoteCommand {
   const sessionId = assertString(plan.sessionId, SESSION_ID_RE, "sessionId — expected a lowercase UUID");
   const procStart = assertString(plan.procStart, PROC_START_RE, "procStart — expected 1–64 letters, digits, spaces, ':', '+', '.' or '-'");
   const paneId = assertString(plan.paneId, PANE_ID_RE, "pane id — expected '%' followed by 1–6 digits");
-  const textB64 = assertTextB64(plan.textB64);
+  const enterOnly = plan.enterOnly === true;
+  if (enterOnly && plan.textB64 !== "") throw new ProbeError("invalid textB64 — an Enter-only plan carries no text");
+  const textB64 = enterOnly ? "" : assertTextB64(plan.textB64);
   const bufferId = assertString(plan.bufferId, BUFFER_ID_RE, "bufferId — expected 'console-' followed by 8 lowercase hex digits");
   const tailLines = assertInteger(plan.tailLines, "tailLines", 1, MAX_TAIL_LINES);
   // Template guard, not a plan value: an anchor outside this set would break the quoting or the record.
   const anchors = MENU_ANCHORS.map((a) => `'${assertString(a, ANCHOR_RE, "menu anchor — a template defect")}'`).join(" ");
-  return mintScript(deliverScript({ sessionFile, sessionId, procStart, pid, paneId, textB64, bufferId, tailLines }, anchors));
+  return mintScript(deliverScript({ sessionFile, sessionId, procStart, pid, paneId, textB64, bufferId, tailLines, ...(enterOnly ? { enterOnly } : {}) }, anchors));
 }
 
 const failed = (detail: string): DeliverReport => ({ outcome: "failed", statusAtSend: "", detail });
