@@ -35,5 +35,61 @@
     },
     "user_response": "accepted",
     "final_outcome": "bypassed"
+  },
+  {
+    "timestamp": "2026-10-18T22:35:14Z",
+    "session_id": null,
+    "type": "escalation",
+    "actor": "framework",
+    "enforcement_level_at_event": "strict",
+    "details": {
+      "question": "The approved chore commit is blocked by Solo's pre-commit gate: its staged-file exempt list is (md|json|yml|yaml|toml|tmpl), and the approvals audit trail is a .jsonl file, so the gate demands an active Build Loop. I cannot unstage that file myself (config-guard allows only read-only commands and plain add on it). How do you want the framework state files handled?",
+      "options": [
+        "A1: Unstage the approvals audit trail yourself in this window (a reset on that single path), then I re-ask for a commit of the two .json files only; the audit trail rides with the next Build Loop commit.",
+        "A2: Hold all three until the next feature's Build Loop is active (F2) and fold them into that commit, as 9f640cd did under F1's loop. Nothing to do now.",
+        "A3: Something else (say what)."
+      ],
+      "recommendation": "A2",
+      "rationale": "A1 still leaves the audit trail dirty, so it buys nothing over A2 except a terminal step; the misclassification is reported to solo so the next sync fixes the exempt list."
+    },
+    "user_response": "PENDING",
+    "final_outcome": "escalated"
+  },
+  {
+    "timestamp": "2026-10-19T18:01:31Z",
+    "session_id": null,
+    "type": "escalation",
+    "actor": "framework",
+    "enforcement_level_at_event": "strict",
+    "details": {
+      "question": "F2 build blocked by the framework's Planning Zone: since the plan was written, every write under src/ is refused until a plan task is marked in progress with the TaskUpdate tool, and no Claude in this harness (this session, Fable, Opus or Sonnet subagents) has that tool, while creating the marker by hand is forbidden. Tasks 1 and 2 landed before the zone bit; Task 3 is stalled with its tests staged. How do you want to proceed?",
+      "options": [
+        "A1: Disarm the Planning Zone for this project until cdf ships a fix (the gap is reported to cdf): you change the framework configuration in your own terminal via the framework's reconfigure path; the Build Loop, commit gate, per-task reviews and the final adversarial review stay in force.",
+        "A2: Pause F2 until cdf fixes the hook and the fix is synced here; nothing is built meanwhile.",
+        "A3: Something else, e.g. you mark the plan task in progress from another Claude Code session of yours in this project folder that does have the TaskUpdate tool (the marker is project-wide), or you tell me a different route."
+      ],
+      "recommendation": "A1",
+      "rationale": "The zone's intent (no source edits without an active plan task) is met procedurally by the approved plan and the per-task reviews; its mechanism is unsatisfiable in this harness, and every other control stays on."
+    },
+    "user_response": "PENDING",
+    "final_outcome": "escalated"
+  },
+  {
+    "timestamp": "2026-12-08T23:09:44Z",
+    "session_id": null,
+    "type": "escalation",
+    "actor": "framework",
+    "enforcement_level_at_event": "strict",
+    "details": {
+      "question": "The approved UAT-7 close is blocked by Solo's pre-commit gate: with the Build Loop reset, the staged approvals audit trail (a .jsonl file, outside the gate's md/json/yml/yaml/toml/tmpl exempt list) counts as source and demands an active Build Loop. The same misclassification as 2026-10-18. How should the close be recorded?",
+      "options": [
+        "A1: You take the approvals audit trail out of the stage (restore --staged on that one file); I record the other four staged files in one chore change: the UAT-7 close state files and BUGS rows 89, 92, 96 and 99 with the 2026-12-08 deploy evidence. The audit trail goes with the BUGS #100 fix.",
+        "A2: Hold all of it until the BUGS #100 Build Loop is active and fold it into that change, as in October. Nothing to do now."
+      ],
+      "recommendation": "A1",
+      "rationale": "A1 records the UAT-7 close and the live evidence now and leaves only the audit trail for later; A2 keeps the bug list out of date until #100 is fixed."
+    },
+    "user_response": "PENDING",
+    "final_outcome": "escalated"
   }
 ]
