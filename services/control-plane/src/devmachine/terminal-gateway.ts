@@ -91,16 +91,18 @@ const DEFAULT_SCROLLBACK_BYTES = 64 * 1024;
 
 /**
  * How long a terminal with no client attached is kept before its SSH session is ended (BUGS #49, Karl's ruling
- * 2026-11-10). A console page that reloads reattaches well inside it; a tab that never comes back no longer
- * leaves an SSH session and a tmux client behind on the dev machine.
+ * 2026-11-10). A page whose connection drops reconnects well inside it (a reloaded page onto a tmux terminal is
+ * given a fresh attach instead, BUGS #100); a tab that never comes back no longer leaves an SSH session and a tmux
+ * client behind on the dev machine.
  */
 export const DETACH_GRACE_MS = 120_000;
 
 /**
  * Why a terminal ended (BUGS #99): the browser's close frame, nobody attached for {@link DETACH_GRACE_MS}, the
- * remote side on its own (the shell exited, or the SSH connection dropped), or the service closed it.
+ * remote side on its own (the shell exited, or the SSH connection dropped), the service closed it, or a reloaded
+ * page was given a fresh attach in its place (`replaced`, BUGS #100).
  */
-export type TerminalEndCause = "client_closed" | "grace_expired" | "session_ended" | "closed";
+export type TerminalEndCause = "client_closed" | "grace_expired" | "session_ended" | "closed" | "replaced";
 
 /** Where a terminal was opened: the machine and the (allow-listed) remote command, if any. */
 export interface TerminalOrigin {

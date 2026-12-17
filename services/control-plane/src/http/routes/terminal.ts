@@ -6,7 +6,10 @@
  * DevMachine and bridges it to the socket; the first frame is `{t:"ready", id}` (the reconnect
  * handle). A `?session=<id>` query reattaches to a still-live terminal (reconnectable, §9 C.6) —
  * ONLY if that terminal was opened for the same machine and the same target; otherwise a labeled
- * error frame (never a silent swap to another machine's shell).
+ * error frame (never a silent swap to another machine's shell). A reconnecting page sends `&from=<n>`
+ * and keeps its terminal (BUGS #99). Without `from` (a reloaded page), a terminal opened with a remote
+ * command (tmux) is not reattached: the same machine and command are dialled afresh, as a new open,
+ * and the old terminal is ended with cause `replaced` once the new one is up (BUGS #100).
  *
  * tmux-aware launcher (M1 task 1): `?tmux=<name>` attaches the PTY to that EXACT tmux session
  * (`tmux attach-session -t =<name>`); `?tmux=<name>&create=1` runs the ruled attach-or-create line.
@@ -28,7 +31,8 @@
  * row, no dial; once the PTY is up a `result` row `opened_shell` follows (tmux cannot tell a creation from a
  * re-attach before `new-session -A` runs), and a dial that fails writes `result failed`. A `result` row that cannot
  * be written after the PTY is up closes the PTY (the `attempted` row records the open). A reattach to a live
- * terminal (`?session=<id>`, no new dial) writes nothing. Audit failures are logged at error level through the
+ * terminal (`?session=<id>&from=<n>`, no new dial) writes nothing; a reload (no `from`) dials and is audited like
+ * any open (BUGS #100). Audit failures are logged at error level through the
  * route's structured logger (`log`, default stderr) BEFORE the PTY closes, with the request id as correlation id,
  * and the frame is labelled (never the error text). `server.ts` has the one production mount and passes the store.
  *
@@ -252,15 +256,23 @@ export async function registerTerminalRoute(app: FastifyInstance, deps: Terminal
       try {
         // Validate the target FIRST so an unsafe name (or an unusable shell) never reaches openTerminalForMachine.
         const target: TerminalTarget = req.query.shell === undefined ? { command: remoteCommandFor(req.query) } : shellTargetFor(logicalName, deps);
+        // BUGS #99: `from` is the output position a reconnecting page has reached; absent or malformed, there is none.
+        const from = typeof req.query.from === "string" && /^\d{1,15}$/.test(req.query.from) ? Number(req.query.from) : undefined;
         // Reattach to a still-live terminal if a valid session id was supplied; else open a new one.
         const existing = reconnectId ? deps.terminals.get(reconnectId) : undefined;
+        const live = existing !== undefined && !existing.isClosed ? existing : undefined;
+        const origin = live?.origin;
+        if (origin && (origin.logicalName !== logicalName || origin.command !== target.command)) {
+          throw new TerminalError("that session id does not belong to this machine and target — open a new terminal");
+        }
+        // BUGS #100: a page that reloads onto a live tmux terminal (an id, no position) gets a fresh attach. The 64 KiB
+        // replay may no longer hold what tmux set up on the browser terminal (alternate screen, bracketed paste), and
+        // tmux never sends that again to a client it believes is set up; a new dial is a new tmux client, set up from
+        // scratch. The old terminal is ended once its successor is up (below). A plain login shell keeps the replay.
+        const replaced = live !== undefined && from === undefined && target.command !== undefined ? live : undefined;
         let term: ManagedTerminal;
-        if (existing && !existing.isClosed) {
-          const origin = existing.origin;
-          if (origin && (origin.logicalName !== logicalName || origin.command !== target.command)) {
-            throw new TerminalError("that session id does not belong to this machine and target — open a new terminal");
-          }
-          term = existing;
+        if (live !== undefined && replaced === undefined) {
+          term = live;
         } else if (target.shell !== undefined && target.command !== undefined) {
           term = await openShell(logicalName, target.command, target.shell, req.id);
         } else {
@@ -278,19 +290,20 @@ export async function registerTerminalRoute(app: FastifyInstance, deps: Terminal
           term.close();
           return;
         }
+        replaced?.close("replaced"); // BUGS #100: its tmux client detaches; the tmux session keeps running
         // BUGS #99: one line per attach, per detach (with the WebSocket close code) and per end (with its cause), so
         // a "disconnected" in the browser can be traced. The reconnect id is a handle: only its first 8 characters
         // are logged, enough to follow one terminal through the journal.
         const life = { machine: logicalName, shell: req.query.shell !== undefined, terminal: term.id.slice(0, 8) };
-        const resume = reconnectId === undefined ? "none" : term === existing ? "reattached" : "expired";
+        const resume = reconnectId === undefined ? "none" : term === existing ? "reattached" : replaced !== undefined ? "refreshed" : "expired";
         if (term !== existing) term.onEnded((cause) => logLine("info", { event: "terminal.ended", ...life, cause }, "terminal ended"));
         socket.on("close", (code: number) => logLine("info", { event: "terminal.detached", ...life, closeCode: code, correlationId: req.id }, "terminal detached"));
         logLine("info", { event: "terminal.attached", ...life, resume, correlationId: req.id }, "terminal attached");
         // BUGS #99: `pos` is where this client starts counting output; `from` is honoured for a reattach only;
         // `hb` announces the heartbeat, so the page knows how long a silence means a dead connection.
-        const from = term === existing && typeof req.query.from === "string" && /^\d{1,15}$/.test(req.query.from) ? Number(req.query.from) : undefined;
-        ws.send(JSON.stringify({ t: "ready", id: term.id, pos: term.startPosition(from), hb: HEARTBEAT_MS }));
-        attachSocket(ws, term, from);
+        const resumeFrom = term === existing ? from : undefined;
+        ws.send(JSON.stringify({ t: "ready", id: term.id, pos: term.startPosition(resumeFrom), hb: HEARTBEAT_MS }));
+        attachSocket(ws, term, resumeFrom);
       } catch (err) {
         logOpenFailed(logicalName, req.id, req.query.shell !== undefined, err);
         const known = err instanceof TerminalError || err instanceof TmuxError;

@@ -38,6 +38,27 @@ function fakeSession(): TerminalSession & { emitData: (s: string) => void; write
   };
 }
 
+/** A session that can produce output and whose close() ends it (its onClose fires), as a real SSH stream does (BUGS #100). */
+type EndableSession = TerminalSession & { closed: boolean; emitData: (s: string) => void };
+function endableSession(): EndableSession {
+  let dataCb: (c: Buffer) => void = () => {};
+  const closeCbs: Array<() => void> = [];
+  const s: EndableSession = {
+    closed: false,
+    write: () => {},
+    onData: (cb) => (dataCb = cb),
+    onClose: (cb) => void closeCbs.push(cb),
+    resize: () => {},
+    close: () => {
+      if (s.closed) return;
+      s.closed = true;
+      closeCbs.forEach((cb) => cb());
+    },
+    emitData: (d) => dataCb(Buffer.from(d))
+  };
+  return s;
+}
+
 function provisionedRegistry(provisioned = true): RegistryService {
   const svc = new RegistryService(new SqliteRegistry(":memory:"));
   const m = svc.createDevMachine({ logicalName: "mac-studio", host: "192.168.1.192", user: "karl", enabled: true });
@@ -544,19 +565,58 @@ describe("terminal WebSocket route — machine shell (?shell=1, F2 Task 7)", () 
     expect((append.mock.results[5]?.value as SubmitLogRow)).toMatchObject({ outcome: "opened_shell", machine: "linux-box", tmuxSession: "sh-linux-box" });
   });
 
-  it("?session=<id>&shell=1 reattaches the shell terminal (no second dial, no row: T11-12); the same id without shell=1 is another target and is refused", async () => {
+  it("?session=<id>&shell=1&from=0 reattaches the shell (no dial, no row: T11-12); without from it is a reload: a fresh dial and its row pair (BUGS #100); the id without shell=1 is refused", async () => {
     const store = new SqliteConsoleStore();
     const append = vi.spyOn(store, "appendSubmitLog");
-    const { connect, open } = await mount({ projectsRootFor: () => ROOT, consoleStore: store });
+    const sessions: EndableSession[] = [];
+    const dial = vi.fn(async () => {
+      const s = endableSession();
+      sessions.push(s);
+      return s;
+    });
+    const { connect, open } = await mount({ projectsRootFor: () => ROOT, consoleStore: store }, registryWith("mac-studio"), dial);
     const ready = await open("/terminal/mac-studio?shell=1");
     const id = String(ready["id"]);
     expect(append).toHaveBeenCalledTimes(2);
-    expect(await open(`/terminal/mac-studio?shell=1&session=${id}`)).toEqual({ t: "ready", id, pos: 0, hb: 15000 });
-    const other = await open(`/terminal/mac-studio?session=${id}`);
-    expect(other["t"]).toBe("e");
-    expect(String(other["m"])).toMatch(/does not belong/i);
+    expect(await open(`/terminal/mac-studio?shell=1&session=${id}&from=0`)).toEqual({ t: "ready", id, pos: 0, hb: 15000 });
     expect(connect).toHaveBeenCalledTimes(1);
     expect(append).toHaveBeenCalledTimes(2);
+    const reloaded = await open(`/terminal/mac-studio?shell=1&session=${id}`);
+    expect(reloaded["t"]).toBe("ready");
+    expect(reloaded["id"]).not.toBe(id);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(append.mock.calls.map((c) => c[0].rowKind)).toEqual(["attempted", "result", "attempted", "result"]);
+    expect(sessions.map((s) => s.closed)).toEqual([true, false]); // the first shell terminal is ended, the new one is up
+    const other = await open(`/terminal/mac-studio?session=${String(reloaded["id"])}`);
+    expect(other["t"]).toBe("e");
+    expect(String(other["m"])).toMatch(/does not belong/i);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(append).toHaveBeenCalledTimes(4);
+  });
+
+  it("a machine-shell reload whose attempted audit row cannot be written is refused before any dial and keeps the first shell terminal (BUGS #100)", async () => {
+    const store = new SqliteConsoleStore();
+    const real = store.appendSubmitLog.bind(store);
+    let rows = 0;
+    vi.spyOn(store, "appendSubmitLog").mockImplementation((row: SubmitLogInsert) => {
+      rows++;
+      if (rows === 3) throw new Error("disk full");
+      return real(row);
+    });
+    const sessions: EndableSession[] = [];
+    const dial = vi.fn(async () => {
+      const s = endableSession();
+      sessions.push(s);
+      return s;
+    });
+    const { connect, open } = await mount({ projectsRootFor: () => ROOT, consoleStore: store }, registryWith("mac-studio"), dial);
+    const id = String((await open("/terminal/mac-studio?shell=1"))["id"]);
+    const refused = await open(`/terminal/mac-studio?shell=1&session=${id}`);
+    expect(refused["t"]).toBe("e");
+    expect(String(refused["m"])).toMatch(/audit row could not be written/);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(sessions.map((s) => s.closed)).toEqual([false]); // the first shell terminal is kept
+    expect(await open(`/terminal/mac-studio?shell=1&session=${id}&from=0`)).toEqual({ t: "ready", id, pos: 0, hb: 15000 });
   });
 
   it("ruling T11-12: an attempted row that cannot be written refuses the shell before any dial — one error line (T7-2), a labelled frame without raw error text, and the next open retries", async () => {
@@ -869,5 +929,157 @@ describe("terminal WebSocket route — a reconnecting browser resumes where it w
     const res = await app!.inject({ method: "GET", url: "/terminal/mac-studio", headers: { accept: "application/json" } });
     expect(res.statusCode).toBe(404);
     expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+describe("terminal WebSocket route — a reloaded page gets a fresh tmux attach (BUGS #100)", () => {
+  /** `beforeDial(n)` runs inside the n-th dial (1-based) before its session exists: delay it, or throw to fail it. */
+  async function mount(opts: { beforeDial?: (n: number) => Promise<void>; registry?: RegistryService } = {}) {
+    const sessions: EndableSession[] = [];
+    const connect = vi.fn(async (..._args: unknown[]) => {
+      await opts.beforeDial?.(connect.mock.calls.length);
+      const s = endableSession();
+      sessions.push(s);
+      return s;
+    });
+    const infos: Array<Record<string, unknown>> = [];
+    const log: PollerLogger = { info: (obj: unknown) => void infos.push(obj as Record<string, unknown>), warn: () => {}, error: () => {} };
+    const terminals = new TerminalRegistry();
+    app = Fastify();
+    await registerTerminalRoute(app, { registry: opts.registry ?? provisionedRegistry(true), terminals, connect, log });
+    await app.ready();
+    const open = async (url: string) => {
+      const q = frameQueue();
+      const client = await app!.injectWS(url, {}, { onInit: (ws) => ws.on("message", q.push) });
+      return { client, q, first: await q.next() };
+    };
+    const of = (event: string) => infos.filter((i) => i["event"] === event);
+    return { sessions, connect, terminals, open, of };
+  }
+
+  /** A first page on ?tmux=pantheon whose connection then drops, as a reload drops it; returns its terminal id. */
+  async function openedThenDropped(env: Awaited<ReturnType<typeof mount>>): Promise<string> {
+    const { client, first } = await env.open("/terminal/mac-studio?tmux=pantheon");
+    client.terminate();
+    await waitFor(() => env.of("terminal.detached").length === 1);
+    return String(first["id"]);
+  }
+
+  it("a reload (?session=<id>, no from) onto a live tmux terminal dials afresh with the same command, answers with a new id and ends the old terminal", async () => {
+    const env = await mount();
+    const id1 = await openedThenDropped(env);
+    const { client, first } = await env.open(`/terminal/mac-studio?tmux=pantheon&session=${id1}`);
+    expect(first["t"]).toBe("ready");
+    expect(first["id"]).not.toBe(id1);
+    expect(env.connect).toHaveBeenCalledTimes(2);
+    expect(env.connect.mock.calls[1]![2]).toBe(env.connect.mock.calls[0]![2]);
+    expect(env.sessions[0]!.closed).toBe(true);
+    expect(env.sessions[1]!.closed).toBe(false);
+    expect(env.terminals.get(id1)).toBeUndefined();
+    expect(env.of("terminal.attached").map((i) => i["resume"])).toEqual(["none", "refreshed"]);
+    expect(env.of("terminal.ended")).toEqual([expect.objectContaining({ terminal: id1.slice(0, 8), cause: "replaced" })]);
+    client.close();
+  });
+
+  it("a reconnect with from onto a tmux terminal still reattaches: same id, no dial, the missed output", async () => {
+    const env = await mount();
+    const { client, q, first } = await env.open("/terminal/mac-studio?tmux=pantheon");
+    const id = String(first["id"]);
+    env.sessions[0]!.emitData("abc");
+    expect(await q.next()).toEqual({ t: "o", d: "abc" });
+    client.terminate();
+    await waitFor(() => env.of("terminal.detached").length === 1);
+    env.sessions[0]!.emitData("def");
+    const again = await env.open(`/terminal/mac-studio?tmux=pantheon&session=${id}&from=3`);
+    expect(again.first).toEqual({ t: "ready", id, pos: 3, hb: 15000 });
+    expect(await again.q.next()).toEqual({ t: "o", d: "def", missed: true });
+    expect(env.connect).toHaveBeenCalledTimes(1);
+    again.client.close();
+  });
+
+  it("a reload whose dial fails sends the error frame and leaves the old terminal live", async () => {
+    const env = await mount({
+      beforeDial: async (n) => {
+        if (n === 2) throw new SshConnectionError("unreachable");
+      }
+    });
+    const id1 = await openedThenDropped(env);
+    const { first } = await env.open(`/terminal/mac-studio?tmux=pantheon&session=${id1}`);
+    expect(first["t"]).toBe("e");
+    expect(env.terminals.get(id1)?.isClosed).toBe(false);
+    expect(env.sessions[0]!.closed).toBe(false);
+  });
+
+  it("a reload with an id from another tmux target is refused before any dial", async () => {
+    const env = await mount();
+    const id1 = await openedThenDropped(env);
+    const { first } = await env.open(`/terminal/mac-studio?tmux=other&session=${id1}`);
+    expect(first["t"]).toBe("e");
+    expect(String(first["m"])).toMatch(/does not belong/i);
+    expect(env.connect).toHaveBeenCalledTimes(1);
+    expect(env.terminals.get(id1)?.isClosed).toBe(false);
+  });
+
+  it("two reloads with one id (a duplicated browser tab) each get their own new terminal; the old one ends once", async () => {
+    const env = await mount();
+    const id1 = await openedThenDropped(env);
+    const url = `/terminal/mac-studio?tmux=pantheon&session=${id1}`;
+    const [a, b] = await Promise.all([env.open(url), env.open(url)]);
+    expect([a.first["t"], b.first["t"]]).toEqual(["ready", "ready"]);
+    const ids = [a.first["id"], b.first["id"]];
+    expect(new Set(ids).size).toBe(2);
+    expect(ids).not.toContain(id1);
+    expect(env.connect).toHaveBeenCalledTimes(3);
+    expect(env.of("terminal.attached").map((i) => i["resume"])).toEqual(["none", "refreshed", "refreshed"]); // both raced the refresh
+    expect(env.of("terminal.ended").filter((e) => e["cause"] === "replaced")).toHaveLength(1);
+    a.client.close();
+    b.client.close();
+  });
+
+  it("a reload while the original tab is still attached (a duplicated browser tab) tells the original its terminal ended", async () => {
+    const env = await mount();
+    const orig = await env.open("/terminal/mac-studio?tmux=pantheon");
+    const id1 = String(orig.first["id"]);
+    const dup = await env.open(`/terminal/mac-studio?tmux=pantheon&session=${id1}`);
+    expect(dup.first["t"]).toBe("ready");
+    expect(dup.first["id"]).not.toBe(id1);
+    const told = await Promise.race([orig.q.next(), new Promise<null>((r) => setTimeout(() => r(null), 300))]);
+    expect(told).toEqual({ t: "x" });
+    expect(env.of("terminal.ended")).toEqual([expect.objectContaining({ terminal: id1.slice(0, 8), cause: "replaced" })]);
+    orig.client.close();
+    dup.client.close();
+  });
+
+  it("a reload whose browser leaves during the dial ends the new terminal and keeps the old one in its grace", async () => {
+    const env = await mount({ beforeDial: (n) => (n === 2 ? new Promise((r) => setTimeout(r, 150)) : Promise.resolve()) });
+    const id1 = await openedThenDropped(env);
+    const client = await app!.injectWS(`/terminal/mac-studio?tmux=pantheon&session=${id1}`);
+    await waitFor(() => env.connect.mock.calls.length === 2);
+    client.terminate();
+    await waitFor(() => env.sessions.length === 2);
+    await waitFor(() => env.sessions[1]!.closed, 500);
+    expect(env.terminals.get(id1)?.isClosed).toBe(false);
+    expect(env.sessions[0]!.closed).toBe(false);
+  });
+
+  it("a reload onto a machine disabled since the first open is refused with a labelled frame, and nothing is dialled", async () => {
+    const registry = provisionedRegistry(true);
+    const env = await mount({ registry });
+    const id1 = await openedThenDropped(env);
+    registry.updateDevMachine(registry.getDevMachineByLogicalName("mac-studio")!.id, { enabled: false });
+    const { first } = await env.open(`/terminal/mac-studio?tmux=pantheon&session=${id1}`);
+    expect(first["t"]).toBe("e");
+    expect(String(first["m"])).toMatch(/disabled/);
+    expect(env.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("a malformed from on a tmux terminal is a reload, not a reconnect", async () => {
+    const env = await mount();
+    const id1 = await openedThenDropped(env);
+    const { client, first } = await env.open(`/terminal/mac-studio?tmux=pantheon&session=${id1}&from=x`);
+    expect(first["t"]).toBe("ready");
+    expect(first["id"]).not.toBe(id1);
+    expect(env.connect).toHaveBeenCalledTimes(2);
+    client.close();
   });
 });

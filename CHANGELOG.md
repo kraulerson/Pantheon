@@ -19,6 +19,20 @@ for handoff clarity. Categories are ordered by impact severity.
 
 ## [Unreleased]
 
+<!-- BUGS #100 (Karl's rulings W1, 2026-12-08, and R1, 2026-12-17) -->
+
+### Fixed
+- 2026-12-17 **A reloaded console page gets its terminal set up again (BUGS #100).** After a reload onto a terminal
+  that had printed more than 64 KiB, the page was left out of tmux's alternate screen with bracketed paste off, so a
+  pasted two-line message reached a Claude session as two submissions. The page used to pick its terminal back up
+  and receive only the last 64 KiB of output, which no longer held what tmux set up when it attached, and tmux never
+  sends that setup again. Now a reload onto a tmux terminal (an id without an output position) opens a new
+  connection to the same machine and tmux session and ends the old one (end cause `replaced`, attach logged with
+  `resume: "refreshed"`); tmux sets the new browser terminal up from scratch. A reconnect within one page load
+  (BUGS #99) is unchanged. Reloading the shell drawer is now a new open and writes the shell-open audit rows.
+  Checked with the real route, a real xterm in headless Chrome and a local tmux: before, normal buffer, bracketed
+  paste off and an unbracketed paste; after, alternate screen, bracketed paste on and the paste inside brackets.
+
 <!-- UAT-7 remediation: BUGS #89, #92 to #99 (Karl's rulings F2, G1, I1, J2, P1, Q4 and S1, 2026-12-07) -->
 
 ### Security

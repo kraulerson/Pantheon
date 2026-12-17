@@ -61,7 +61,10 @@ hardening follow-up). Live provisioning requires the operator at the keyboard.
 `ManagedTerminal` wraps the SSH `TerminalSession` with bounded scrollback and an attach/detach
 lifecycle so a dropped WebSocket does not kill the shell at once — a client that reconnects with the
 session id within 2 minutes reattaches to the live session (replaying recent scrollback); after that
-the SSH session is ended (BUGS #49, 2026-11-15). An EXPLICIT tab close (`{t:"c"}`, BUGS #33,
+the SSH session is ended (BUGS #49, 2026-11-15). A reloaded page (the id without an output position) onto a
+terminal opened with a remote command (tmux) is not reattached: the same machine and command are dialled afresh
+and the old terminal ends with cause `replaced`, so tmux sets the new browser terminal up again (BUGS #100,
+2026-12-17). An EXPLICIT tab close (`{t:"c"}`, BUGS #33,
 2026-08-25) ends the session immediately, a browser that leaves while the SSH dial is in flight has
 its session ended as soon as the dial completes, and one terminal has one client at a time (a
 replaced client is told its view ended). The `attachSocket` bridge speaks a small JSON frame
