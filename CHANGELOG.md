@@ -19,6 +19,21 @@ for handoff clarity. Categories are ordered by impact severity.
 
 ## [Unreleased]
 
+<!-- Identities, projects and profiles: design approved (Karl's rulings G1, H2, K1, L2, N1, S1 and Z1, 2026-12-19 to 2026-12-22) -->
+
+### Documentation
+- 2026-12-22 **Identities for terminal sessions: design approved, nothing built yet.** New scope above the MVP
+  cutline by Karl's ruling: from Pantheon he creates an identity from a template, gives it a project in the layout
+  `AI_Users/<system user>/<AI system>/<project>`, and starts or reopens a Claude Code session as that identity, in
+  eight slices. Recorded in the design
+  `docs/superpowers/specs/2026-12-19-identities-projects-profiles-design.md`, ADR-0012, the PRODUCT_MANIFESTO §5
+  amendment of 2026-12-22 (with twelve backlog entries in §6), nine APPROVAL_LOG rows, and PROJECT_BIBLE §3
+  (ADR-0012), §4 (threat rows TM-028 to TM-034, planned, provisional severities), §5 (DM-7), §7 (T0 approval inside
+  the passphrase window) and §9 (C.10). The mockup he reviewed is kept as
+  `docs/design/2026-12-20-identity-screens-mockup.html`. Two binding shapes of the 2026-10-16 amendment are narrowed:
+  Pantheon may write files on a dev machine inside the user's `AI_Users` folder, and an identity's own profile is
+  read into its later sessions.
+
 <!-- BUGS #100 (Karl's rulings W1, 2026-12-08, and R1, 2026-12-17) -->
 
 ### Fixed
