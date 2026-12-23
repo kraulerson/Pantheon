@@ -585,3 +585,92 @@ Bible §4, §5, §7, §9 C.9. Audit: `docs/security-audits/maestro-console-f2-se
   established. A pane in which no input line is found is treated as empty, so the reply is pasted as
   before.
 - **Desktop only:** the Claude-session view and the shell drawer need a window at least 900 px wide.
+
+## Feature 17: Projects in the AI_Users layout — list, create, adopt (identity slice 1)
+
+**Phase Built:** 2, identities for terminal sessions (ADR-0012), slice 1 of eight (design §5, §6.1, §6.2, §7.1,
+§7.3, §8, §9, §10); built 2026-12-22 as one commit from the plan
+`docs/superpowers/plans/2026-12-22-identity-slice-1-projects.md`. Karl approved the plan as written (X1) and
+changed none of its builder calls P1 to P9.
+**Status:** Complete in code; not deployed (VM 1093 runs `020f034`). Next: the deploy with the `profiles` key
+(Karl confirms each machine's AI_Users root on the change card), the live check on Mac-Mini and Linux-Dev, then
+slice 2 and UAT session 8.
+**Summary:**
+- **A place for projects.** A project is a folder `AI_Users/<user>/Claude/<project>` on a dev machine with
+  `Project.md` (its card) and the folders `Identity`, `Project_Files`, `Artifacts`, `Handoff_docs` and `Skills`.
+  Where `AI_Users/<user>` sits on each machine is the settings key
+  `profiles.<user>.machines.<machine>.aiUsersRoot` (call P1). Exactly one profile is accepted (P2).
+- **The list.** **+ New session** shows the folders of that place under "Projects in AI_Users", each row told
+  by a symbol and words: `○ start Claude here`, `● running — open it`, `◇ not set up` (with **Adopt**), `⚠ its
+  card does not match Pantheon's record`. Everything a machine reports is shown as text and trusted for nothing:
+  a project is ready only when its card carries the ID of one of Pantheon's own records for that folder.
+- **Create.** A name of letters, digits, `_` and `-` (spaces become `_`). It is refused when it reads like an
+  existing project's once capitals, spaces, `_` and `-` are ignored — in the new layout, in Pantheon's records
+  and under the old projects root (P3). Pantheon writes its record first (P4), then makes the folder, the card,
+  a git repository and one first commit as `Pantheon <pantheon@localhost>` (P5). Creating does not start a
+  session (P9).
+- **Adopt.** A folder Pantheon did not make is listed as "not set up". After a confirmation in its row, Adopt
+  adds the card and the missing folders. It never replaces a `Project.md`, moves or renames nothing, runs no
+  git command and refuses a link (P6). Adopting a project Pantheon already knows writes the same card again.
+- **`Projects.md`.** A generated list of the user's projects on the machine, written into the AI_Users folder
+  after every create and adopt and at each sign-in (P7): ready projects with their last session and a one-line
+  purpose, folders not set up yet, and folders not yet moved from the old root. A `Projects.md` that Pantheon
+  did not write is left alone.
+- **Starting.** A row of the new layout starts Claude in its folder through the existing new-session route.
+  The old list and its **Create project** stay under "Folders under the old projects root (until they are
+  moved)".
+- **Both new actions need the passphrase window** and write an `attempted` audit row before any dial and a
+  `result` row after, each with the owner.
+
+**Key Interfaces:**
+- **Settings and who-is-who:** `src/console/settings.ts` (`profiles`, `aiUsersRootFor`); `src/console/profile.ts`
+  (`machineAccountFor`, the one place that answers which account and which root).
+- **Remote commands (a new mint site):** `src/console/project-command.ts` (`buildScanProjectsCommand`,
+  `buildCreateProjectCommand`, `buildAdoptProjectCommand`, `buildWriteDirectoryCommand`,
+  `parseScanProjectsOutput`, `parseProjectScriptOutput`).
+- **Card, directory text, names:** `src/console/project-card.ts` (`renderProjectCard`, `parseProjectCardHead`,
+  `cardPurposeLine`, `renderProjectsDirectory`, `projectNameKey`, `assertNewProjectName`).
+- **Reconciler and directory file:** `src/console/project-directory.ts` (`readMachineProjects`,
+  `createDirectoryRefresher`).
+- **Storage:** `src/console/store.ts` (table `console_project`; `insertPendingProject`, `markProjectReady`,
+  `deletePendingProject`, `listProjects`, `lastSessionByFolder`; column `console_submit_log.owner`).
+- **Routes and page:** `src/http/routes/console-projects.ts` (`GET /console/api/machines/:name/ai-projects`,
+  `POST …/ai-projects`, `POST …/ai-projects/adopt`); `src/http/routes/console-sessions.ts` (a folder of the
+  layout is admitted); `src/http/auth/operator-auth.ts` (`onSignIn`); `src/http/console-page.ts` (the dialog's
+  three sections). Reference: `docs/api and interfaces/console-projects.md`.
+- **Configuration:** the settings file's `profiles` key. `.env.local.example`: nothing new.
+
+**Related ADRs:** ADR-0012 and its follow-up of 2026-12-22 (calls P1 to P9 and the build's rulings); rulings G1
+(an owner on every record), K1, L2, X1; TM-020, TM-030, TM-034; Bible §4, §5 (`console_project`, DM-7), §9 C.9
+and C.10. Audit: `docs/security-audits/identity-slice-1-projects-security-audit.md`.
+
+**Test Coverage:** `Test Files 86 passed | 1 skipped (87)`, `Tests 2169 passed | 5 skipped | 1 todo (2175)` on the
+Mac checkout after the second and third reviews' fixes, measured 2026-12-23 (2155 of 2161 before them). The split between
+passed and skipped depends on where the suite runs: some tests skip when a tool or a local file is missing. On the
+commit before those fixes a fresh clone on the Mac gave 2153 passed and 7 skipped, and CI on Linux 2152 passed and 8
+skipped, of the same 2161. New test files: `console-profile`, `console-project-card`,
+`console-project-command`, `console-project-command.exec` (the four scripts really run through `/bin/sh` in
+temp folders, under a root with a space and shell characters), `console-project-directory`. Extended:
+`console-settings`, `console-store`, `console-routes`, `console-page`, `browser-auth`, `http-app`.
+
+**Known Limitations:**
+- **Not deployed, and not run against a real machine:** the four commands have run through a local `/bin/sh`
+  only. Real SSH, GNU userland on Linux-Dev and the look of the dialog in a browser are checked at the deploy.
+- **A record outlives its folder.** A project whose folder was removed or renamed on the machine keeps its
+  name. It comes back by making the folder again and adopting it; removing the record is not a page action yet,
+  and the name hint cannot see such a record (it can say "free" and the server then refuses).
+- **A folder that is not set up cannot be started from the page** until it is adopted; a folder whose card does
+  not match can.
+- **A repository that ships its own `Project.md` cannot be set up** while that file is there.
+- **The purpose line is free text** (160 characters) that any session in the project can write and other
+  sessions read in `Projects.md` (TM-030, residual R-B of the audit).
+- **A purpose line with an invisible character is not shown at all,** and that includes most coloured emoji: they
+  carry a variation selector (U+FE0F), which is refused with the other characters a reader cannot see. The row then
+  shows "—" and nothing says why.
+- **Identity columns read "none yet" and "none"** for every project until slice 3.
+- **Audit rows of Create and Adopt do not name the project** (no Project ID on the row).
+- **An empty list is not proof:** a root that is not there, a mistyped root and a disk that is not mounted all
+  list as "no projects", and the first Create makes the whole path.
+- **One user.** The owner on a record is bookkeeping, not a wall (ruling G1).
+- **The old "Create project"** under the old root does not check names of the new layout.
+- Other residuals: the audit file, R-C to R-J.

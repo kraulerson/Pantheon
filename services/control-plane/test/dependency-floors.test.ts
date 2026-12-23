@@ -8,6 +8,8 @@
  * matched by the entry's own name, tagged versions fail, and `test-exclude` has a row.
  *
  * BUGS #92 (2026-12-07) added the ranges for `ws` and `cross-spawn` and a second one for `minimatch`.
+ *
+ * BUGS #101 (2026-12-22) added the ranges for `parse5` and `semver` and widened the one for `hono`.
  */
 
 import { describe, it, expect } from "vitest";
@@ -42,7 +44,11 @@ const VULNERABLE: Readonly<Record<string, readonly Range[]>> = {
   "cross-spawn": [["7.0.0", "7.1.0"]],
   // The audit flags every release from 7.0.0 (it depends on the vulnerable glob and minimatch).
   "test-exclude": [["7.0.0", "99999.0.0"]],
-  hono: [["0.0.0", "4.13.15"]],
+  // BUGS #101, advisories published after 2026-12-08: hono GHSA-fchq-xxfc-3c5m (the range now ends at 4.13.25),
+  // parse5 GHSA-wp8c-jm64-5g84, semver GHSA-rfgr-cjwv-66j6.
+  hono: [["0.0.0", "4.13.25"]],
+  parse5: [["7.0.0", "8.1.0"]],
+  semver: [["7.0.0", "7.8.5"]],
   "@hono/node-server": [["0.0.0", "2.1.2"]],
   "typescript-eslint": [["0.0.0", "8.72.2"]],
   "@typescript-eslint/eslint-plugin": [["6.16.0", "8.72.2"]],
@@ -95,7 +101,7 @@ function vulnerableCopies(packages: LockPackages, name: string): string[] {
     .map(([path, entry]) => `${path}@${entry.version ?? ""}`);
 }
 
-describe("BUGS #88 and #92: no locked package sits inside an advisory range from the 2026-11-18 and 2026-12-07 audits", () => {
+describe("BUGS #88, #92 and #101: no locked package sits inside an advisory range from the 2026-11-18, 2026-12-07 and 2026-12-22 audits", () => {
   it.each(Object.keys(VULNERABLE))("%s", (name) => {
     expect(vulnerableCopies(lock.packages, name)).toEqual([]);
   });
@@ -103,8 +109,8 @@ describe("BUGS #88 and #92: no locked package sits inside an advisory range from
 
 describe("the range check itself", () => {
   it("treats both ends of a range as vulnerable and the next patch as fixed", () => {
-    expect(isVulnerable("hono", "4.13.15")).toBe(true);
-    expect(isVulnerable("hono", "4.13.16")).toBe(false);
+    expect(isVulnerable("hono", "4.13.25")).toBe(true);
+    expect(isVulnerable("hono", "4.13.26")).toBe(false);
     expect(isVulnerable("vitest", "0.0.95")).toBe(true);
     expect(isVulnerable("vitest", "4.1.11")).toBe(false);
   });
@@ -114,6 +120,18 @@ describe("the range check itself", () => {
     expect(isVulnerable("brace-expansion", "2.1.6")).toBe(true);
     expect(isVulnerable("brace-expansion", "5.0.13")).toBe(false);
     expect(isVulnerable("minimatch", "3.1.5")).toBe(false);
+  });
+
+  it("BUGS #101: knows the three ranges closed on 2026-12-22 (parse5, semver, and hono's wider range)", () => {
+    expect(isVulnerable("parse5", "8.0.1")).toBe(true);
+    expect(isVulnerable("parse5", "8.1.0")).toBe(true);
+    expect(isVulnerable("parse5", "8.1.1")).toBe(false);
+    expect(isVulnerable("parse5", "6.0.1")).toBe(false);
+    expect(isVulnerable("semver", "7.8.4")).toBe(true);
+    expect(isVulnerable("semver", "7.8.5")).toBe(true);
+    expect(isVulnerable("semver", "7.8.6")).toBe(false);
+    expect(isVulnerable("semver", "6.3.1")).toBe(false);
+    expect(isVulnerable("hono", "4.13.19")).toBe(true);
   });
 
   it("BUGS #92: knows the three ranges closed on 2026-12-07 (ws, cross-spawn, and minimatch's second range)", () => {

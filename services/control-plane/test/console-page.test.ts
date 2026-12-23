@@ -2991,7 +2991,8 @@ describe("console client: new session", () => {
     bootConsole(fleet(), firstOf(elevated, (c) => (c.path === PROJECTS_PATH ? { status: 409, body: { error: "no_projects_root" } } : undefined)));
     await api().refresh();
     q('[data-new-session="mac-mini"]').click();
-    await vi.waitFor(() => expect(textOf("[data-session-status]")).toContain("no projects root configured for this machine"));
+    await vi.waitFor(() => expect(textOf("[data-old-root-state]")).toBe("This machine has no old projects root — nothing to list here."));
+    expect(textOf("[data-session-status]")).toBe("");
     expect(qa("[data-project-row]")).toHaveLength(0);
   });
 
@@ -3025,6 +3026,550 @@ describe("console client: new session", () => {
     q('[data-new-session="mac-mini"]').click();
     expect(qa("[data-session-dialog]")).toHaveLength(1);
     expect(calls().filter((c) => c.path === PROJECTS_PATH)).toHaveLength(1);
+  });
+});
+
+// Identity slice 1 (plan Task 7): the New session dialog gains two sections above today's list — the projects of the
+// AI_Users layout and a New project form with the mockup's name check — and today's list and form move under a third
+// heading, unchanged. Everything a machine reported is rendered as text; every state is a glyph and words (CC1).
+describe("console client: projects in AI_Users (identity slice 1)", () => {
+  const BASE_DIR = "/Users/karl/AI_Users/karl/Claude";
+  const AI_PATH = "/console/api/machines/mac-mini/ai-projects";
+  const ADOPT_PATH = `${AI_PATH}/adopt`;
+  const PROJECTS_PATH = "/console/api/machines/mac-mini/projects";
+  const SESSIONS_PATH = "/console/api/machines/mac-mini/sessions";
+  interface View {
+    name: string;
+    path: string;
+    state: string;
+    projectId: string | null;
+    missing: string[];
+    running: string | null;
+  }
+  const project = (name: string, state: string, over: Partial<View> = {}): View => ({ name, path: `${BASE_DIR}/${name}`, state, projectId: null, missing: [], running: null, ...over });
+  const listOf = (...projects: View[]): FetchReply => ({ status: 200, body: { user: "karl", root: "/Users/karl/AI_Users/karl", base: BASE_DIR, projects, dropped: 0 } });
+  const OLD: FetchReply = { status: 200, body: { root: "/Users/karl/Projects", projects: [{ name: "game_shelf", path: "/Users/karl/Projects/game_shelf", running: null }], dropped: 0 } };
+  const FOUR = listOf(
+    project("Project-B", "ready", { projectId: "3f2c9a4e-8b1d-4c7a-9e5f-0a1b2c3d4e5f" }),
+    project("Atlas", "ready", { running: "solo" }),
+    project("cloned-repo", "not_set_up", { missing: ["Project.md", "Identity", "Skills"] }),
+    project("notes", "card_mismatch")
+  );
+  /** Boot, open the dialog on mac-mini and wait until the AI_Users section has left its loading state. */
+  const opened = async (ai: FetchReply | (() => FetchReply), extra: Extra = () => undefined, stepUpState: Extra = elevated, old: FetchReply = OLD): Promise<void> => {
+    bootConsole(
+      fleet(),
+      firstOf(
+        stepUpState,
+        (c) => (c.method === "GET" && c.path === AI_PATH ? (typeof ai === "function" ? ai() : ai) : undefined),
+        (c) => (c.path === PROJECTS_PATH ? old : undefined),
+        extra
+      )
+    );
+    await api().refresh();
+    q('[data-new-session="mac-mini"]').click();
+    await vi.waitFor(() => expect(textOf("[data-ai-project-state]")).not.toMatch(/^… listing/));
+  };
+  const typeName = (text: string): void => {
+    const input = q<HTMLInputElement>("[data-ai-new-project-name]");
+    input.value = text;
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  };
+  const hint = (): string => textOf("[data-ai-new-project-hint]");
+  const tree = (): HTMLElement => q("[data-ai-new-project-tree]");
+  const createBtn = (): HTMLButtonElement => q<HTMLButtonElement>("[data-ai-create-project]");
+  const aiStatus = (): string => textOf("[data-ai-project-status]");
+  const label = (name: string): string => textOf(`[data-ai-project="${name}"] [data-ai-project-label]`);
+  const spyInnerHtml = (): ReturnType<typeof vi.spyOn> => {
+    let owner: object | null = document.body;
+    while (owner && !Object.getOwnPropertyDescriptor(owner, "innerHTML")) owner = Object.getPrototypeOf(owner) as object | null;
+    return vi.spyOn(owner as { innerHTML: string }, "innerHTML", "set");
+  };
+  const created = (outcome: string, message: string, directory = "written"): FetchReply => ({
+    status: 200,
+    body: { outcome, name: "my_app", path: `${BASE_DIR}/my_app`, projectId: outcome === "failed" ? null : "3f2c9a4e-8b1d-4c7a-9e5f-0a1b2c3d4e5f", message, directory }
+  });
+  const onCreate = (reply: FetchReply): Extra => (c) => (c.method === "POST" && c.path === AI_PATH ? reply : undefined);
+
+  it("the dialog holds, in order: the status line, Projects in AI_Users with its list, New project with its form, and today's list and form under the old-root heading", async () => {
+    await opened(FOUR);
+    const dlg = q("[data-session-dialog]");
+    expect(Array.from(dlg.querySelectorAll("h3")).map((h) => h.textContent)).toEqual(["Projects in AI_Users", "New project", "Folders under the old projects root (until they are moved)"]);
+    const order = ["[data-session-status]", "[data-ai-project-list]", "[data-ai-new-project-form]", "[data-project-list]", "[data-new-project-name]"].map((sel) => q(sel));
+    for (let i = 1; i < order.length; i++) expect(order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING, `${i}`).toBeTruthy();
+    // The form's parts are all there, each findable by its attribute.
+    for (const sel of ["[data-ai-new-project-name]", "[data-ai-new-project-hint]", "[data-ai-new-project-tree]", "[data-ai-create-project]", "[data-ai-project-status]"]) {
+      expect(q("[data-ai-new-project-form]").querySelector(sel), sel).not.toBeNull();
+    }
+    // Today's section keeps what it had: its rows, its name field, its Create project button.
+    await vi.waitFor(() => expect(qa("[data-project-row]")).toHaveLength(1));
+    expect(q("[data-new-project]").textContent).toBe("Create project");
+  });
+
+  it("loading says so in text, and the form waits; an empty layout says where to go next", async () => {
+    let release: (r: FetchReply) => void = () => undefined;
+    const waiting = new Promise<FetchReply>((resolve) => (release = resolve));
+    bootConsole(fleet(), firstOf(elevated, (c) => (c.path === AI_PATH ? (waiting as unknown as FetchReply) : undefined), (c) => (c.path === PROJECTS_PATH ? OLD : undefined)));
+    await api().refresh();
+    q('[data-new-session="mac-mini"]').click();
+    expect(textOf("[data-ai-project-state]")).toBe("… listing projects on mac-mini");
+    expect(q<HTMLInputElement>("[data-ai-new-project-name]").disabled).toBe(true);
+    expect(createBtn().disabled).toBe(true);
+    release(listOf());
+    await vi.waitFor(() => expect(textOf("[data-ai-project-state]")).toBe("No projects in AI_Users yet — create one below."));
+    expect(q<HTMLInputElement>("[data-ai-new-project-name]").disabled).toBe(false);
+    expect(qa("[data-ai-project]")).toHaveLength(0);
+  });
+
+  it.each([["no_profile"], ["no_ai_users_root"]])("409 %s: the section says no AI_Users root is configured, the form is disabled, and the old section still works", async (error) => {
+    await opened({ status: 409, body: { error } }, (c) =>
+      c.path === SESSIONS_PATH ? { status: 200, body: { tmuxSession: "game_shelf", path: "/Users/karl/Projects/game_shelf", outcome: "created_session", message: "started" } } : undefined
+    );
+    expect(textOf("[data-ai-project-state]")).toBe("⚠ no AI_Users root configured for this machine");
+    expect(q<HTMLInputElement>("[data-ai-new-project-name]").disabled).toBe(true);
+    expect(createBtn().disabled).toBe(true);
+    await vi.waitFor(() => expect(qa("[data-project-row]")).toHaveLength(1));
+    q('[data-project-row="game_shelf"]').click();
+    await vi.waitFor(() => expect(document.querySelector('[data-project-tab="game_shelf"]')).not.toBeNull());
+    expect(calls().find((c) => c.path === SESSIONS_PATH)?.body).toEqual({ folder: "/Users/karl/Projects/game_shelf" });
+  });
+
+  it.each([
+    ["a 502 with the server's words", { status: 502, body: { error: "unreachable", message: "mac-mini unreachable — SSH connection failed" } }, "✕ mac-mini unreachable — SSH connection failed"],
+    ["a 409 that is not about the root", { status: 409, body: { error: "not_connectable", message: "dev machine 'mac-mini' is disabled" } }, "✕ dev machine 'mac-mini' is disabled"],
+    ["an answer without words", { status: 500, body: null }, "✕ the harness answered HTTP 500"],
+    ["a signed-out answer", { status: 401, body: { error: "unauthenticated" } }, "✕ signed out — reload to sign in"],
+    ["a 200 that is not a list", { status: 200, body: { projects: "nope" } }, "✕ the harness answered HTTP 200"]
+  ])("the list could not be read (%s): the section says so with ✕, the form stays disabled, the old section is listed", async (_label, reply, words) => {
+    await opened(reply as FetchReply);
+    expect(textOf("[data-ai-project-state]")).toBe(words);
+    expect(q("[data-ai-project-state]").getAttribute("data-state")).toBe("error");
+    expect(createBtn().disabled).toBe(true);
+    await vi.waitFor(() => expect(qa("[data-project-row]")).toHaveLength(1));
+  });
+
+  it("a harness that cannot be reached says so", async () => {
+    await opened(() => {
+      throw new Error("network down");
+    });
+    expect(textOf("[data-ai-project-state]")).toBe("✕ can't reach the harness — nothing was listed");
+  });
+
+  it("one row per state, each told by a glyph and words; only a folder that is not set up offers Adopt", async () => {
+    await opened(FOUR);
+    expect(textOf("[data-ai-project-state]")).toBe("");
+    expect(qa("[data-ai-project]").map((r) => r.getAttribute("data-ai-project"))).toEqual(["Project-B", "Atlas", "cloned-repo", "notes"]);
+    expect(label("Project-B")).toBe("Project-B — ○ start Claude here");
+    expect(label("Atlas")).toBe("Atlas — ● running — open it");
+    expect(label("cloned-repo")).toBe("cloned-repo — ◇ not set up");
+    expect(label("notes")).toBe("notes — ⚠ its card does not match Pantheon's record");
+    expect(qa("[data-ai-adopt]").map((b) => [b.getAttribute("data-ai-adopt"), b.textContent])).toEqual([["cloned-repo", "Adopt"]]);
+    // Every control in the dialog says what it does in words.
+    for (const b of Array.from(q("[data-session-dialog]").querySelectorAll("button"))) expect((b.textContent ?? "").trim().length, b.outerHTML).toBeGreaterThan(2);
+  });
+
+  it("the name check: nothing typed, a name that is free (with what will be made), a name that reads like an existing one, a name that is not allowed", async () => {
+    await opened(listOf(project("Half-Done", "not_set_up", { missing: ["Project.md"] })));
+    await vi.waitFor(() => expect(qa("[data-project-row]")).toHaveLength(1));
+    expect(hint()).toBe("○ Type a name.");
+    expect(createBtn().disabled).toBe(true);
+    expect(tree().hidden).toBe(true);
+
+    typeName("  my   app ");
+    expect(hint()).toBe("✓ The name is free. It is stored as my_app. This will be created:");
+    expect(tree().hidden).toBe(false);
+    expect(tree().textContent).toBe([`${BASE_DIR}/my_app/`, "  Project.md", "  Identity/", "  Project_Files/", "  Artifacts/", "  Handoff_docs/", "  Skills/"].join("\n"));
+    expect(createBtn().disabled).toBe(false);
+
+    // The old root holds game_shelf: capitals, spaces, _ and - do not make another name.
+    typeName("Game shelf");
+    expect(hint()).toBe("! A project named game_shelf exists. Nothing is created. Open it from the list instead.");
+    expect(createBtn().disabled).toBe(true);
+    expect(tree().hidden).toBe(true);
+    // A folder of the new layout holds its name too, set up or not.
+    typeName("half_done");
+    expect(hint()).toBe("! A project named Half-Done exists. Nothing is created. Open it from the list instead.");
+
+    for (const bad of ["a.b", "a/b", "_x", "-x", "é", "x".repeat(65)]) {
+      typeName(bad);
+      expect(hint(), bad).toBe("✕ Use letters, digits, _ and - only.");
+      expect(createBtn().disabled, bad).toBe(true);
+      expect(tree().hidden, bad).toBe(true);
+    }
+    typeName("   ");
+    expect(hint()).toBe("○ Type a name.");
+  });
+
+  it("Create asks for step-up, posts the stored name, says what was made, and lists again", async () => {
+    let lists = 0;
+    await opened(
+      () => (++lists === 1 ? listOf() : listOf(project("my_app", "ready"))),
+      onCreate(created("project_created", "project created")),
+      closedUntilPost()
+    );
+    typeName("my app");
+    createBtn().click();
+    await fillPassphraseAndConfirm();
+    await vi.waitFor(() => expect(aiStatus()).toBe("✓ Created my_app. Start Claude in it from the list above."));
+    expect(q("[data-ai-project-status]").getAttribute("data-state")).toBe("ok");
+    expect(calls().filter((c) => c.method === "POST" && c.path === AI_PATH)).toEqual([{ method: "POST", path: AI_PATH, body: { name: "my_app" } }]);
+    await vi.waitFor(() => expect(label("my_app")).toBe("my_app — ○ start Claude here"));
+    expect(lists).toBe(2);
+    // The field is ready for the next name, and the dialog stays open: creating does not start a session.
+    expect(q<HTMLInputElement>("[data-ai-new-project-name]").value).toBe("");
+    expect(hint()).toBe("○ Type a name.");
+    expect(document.querySelector("[data-session-dialog]")).not.toBeNull();
+    expect(calls().some((c) => c.path === SESSIONS_PATH)).toBe(false);
+  });
+
+  it.each([
+    ["the first commit was not made", created("project_created_uncommitted", "project created — the first commit was not made; commit Project.md yourself"), "⚠ Created my_app — the first commit was not made; commit Project.md yourself.", "warn"],
+    ["the directory file was not updated", created("project_created", "project created", "failed"), "✓ Created my_app. Start Claude in it from the list above. The directory file was not updated.", "ok"],
+    ["the name is taken", { status: 409, body: { error: "name_taken", existing: { name: "Game_shelf", place: "old_root" } } }, "! A project named Game_shelf exists. Nothing was created.", "info"],
+    ["the creation failed", created("failed", "Create failed — git is not installed on the machine", "skipped"), "✕ Create failed — git is not installed on the machine", "error"],
+    ["the creation could not be confirmed", created("unconfirmed", "Could not confirm — check the folder on the machine, then list again"), "⚠ Could not confirm — check the folder on the machine, then list again", "warn"],
+    ["the server refuses the name", { status: 400, body: { error: "refused_name" } }, "✕ Use letters, digits, _ and - only.", "error"],
+    ["the request was malformed", { status: 400, body: { error: "bad_request" } }, "⚠ the request was malformed — nothing was created", "warn"],
+    ["the machine is not connectable", { status: 409, body: { error: "not_connectable", message: "dev machine 'mac-mini' is disabled" } }, "✕ dev machine 'mac-mini' is disabled", "error"],
+    ["the browser is signed out", { status: 401, body: { error: "unauthenticated" } }, "✕ signed out — reload to sign in", "error"],
+    ["only a bearer came", { status: 403, body: { error: "step_up_cookie_only" } }, "✕ step-up needs a signed-in browser session — a bearer token cannot elevate", "error"],
+    ["the harness answers something else", { status: 500, body: null }, "✕ the harness answered HTTP 500", "error"]
+  ])("Create when %s: one line, glyph and words", async (_label, reply, words, state) => {
+    await opened(listOf(), onCreate(reply as FetchReply));
+    typeName("my app");
+    createBtn().click();
+    await vi.waitFor(() => expect(aiStatus()).toBe(words));
+    expect(q("[data-ai-project-status]").getAttribute("data-state")).toBe(state);
+  });
+
+  it("only a creation or an adoption that happened lists again", async () => {
+    let lists = 0;
+    await opened(() => (++lists, listOf()), onCreate(created("failed", "Create failed — git is not installed on the machine", "skipped")));
+    typeName("my app");
+    createBtn().click();
+    await vi.waitFor(() => expect(aiStatus()).toContain("Create failed"));
+    expect(lists).toBe(1);
+    expect(q<HTMLInputElement>("[data-ai-new-project-name]").value).toBe("my app");
+  });
+
+  it("step-up that is unavailable (503) is said in the form's own line and disables the new controls", async () => {
+    await opened(FOUR, onCreate({ status: 503, body: { error: "step_up_unavailable" } }));
+    typeName("my app");
+    createBtn().click();
+    await vi.waitFor(() => expect(aiStatus()).toBe("✕ step-up unavailable — login is disabled"));
+    expect(createBtn().disabled).toBe(true);
+    expect(qa("[data-ai-project-row], [data-ai-adopt]").every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+  });
+
+  it("while a Create is under way every AI_Users control is off, so a second click cannot send a second request; afterwards they are back", async () => {
+    let release: (r: FetchReply) => void = () => undefined;
+    const waiting = new Promise<FetchReply>((resolve) => (release = resolve));
+    await opened(FOUR, (c) => (c.method === "POST" && c.path === AI_PATH ? (waiting as unknown as FetchReply) : undefined));
+    typeName("my app");
+    createBtn().click();
+    await vi.waitFor(() => expect(calls().filter((c) => c.method === "POST" && c.path === AI_PATH)).toHaveLength(1));
+    expect(aiStatus()).toBe("… creating");
+    expect(createBtn().disabled).toBe(true);
+    expect(qa("[data-ai-project-row], [data-ai-adopt]").every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    createBtn().click();
+    q("[data-ai-new-project-form]").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    release(created("failed", "Create failed — git is not installed on the machine", "skipped"));
+    await vi.waitFor(() => expect(aiStatus()).toContain("Create failed"));
+    expect(calls().filter((c) => c.method === "POST" && c.path === AI_PATH)).toHaveLength(1);
+    expect(createBtn().disabled).toBe(false);
+    expect(qa("[data-ai-project-row], [data-ai-adopt]").every((b) => !(b as HTMLButtonElement).disabled)).toBe(true);
+  });
+
+  it("a harness that cannot be reached during Create says nothing was confirmed", async () => {
+    await opened(listOf(), (c) => {
+      if (c.method === "POST" && c.path === AI_PATH) throw new Error("network down");
+      return undefined;
+    });
+    typeName("my app");
+    createBtn().click();
+    await vi.waitFor(() => expect(aiStatus()).toBe("✕ can't reach the harness — nothing was confirmed"));
+  });
+
+  it("Adopt sends nothing; it asks first, naming what will be added; Cancel puts the row back", async () => {
+    await opened(FOUR);
+    const before = calls().length;
+    q('[data-ai-adopt="cloned-repo"]').click();
+    expect(calls()).toHaveLength(before);
+    const row = q('[data-ai-project="cloned-repo"]');
+    expect(textOf('[data-ai-project="cloned-repo"] [data-ai-adopt-ask]')).toBe("Add Project.md, Identity, Skills to cloned-repo? Nothing inside is moved or renamed, and nothing is committed.");
+    expect(row.querySelector("[data-ai-adopt]")).toBeNull();
+    expect(Array.from(row.querySelectorAll("button")).map((b) => b.textContent)).toEqual(["Confirm adopt", "Cancel"]);
+    q("[data-ai-adopt-cancel]").click();
+    expect(row.querySelector("[data-ai-adopt-ask]")).toBeNull();
+    expect(Array.from(row.querySelectorAll("button")).map((b) => b.textContent)).toEqual(["Adopt"]);
+    expect(label("cloned-repo")).toBe("cloned-repo — ◇ not set up");
+    expect(calls()).toHaveLength(before);
+  });
+
+  it("Confirm adopt posts the folder's path after step-up, says it was adopted, and lists again", async () => {
+    let lists = 0;
+    await opened(
+      () => (++lists === 1 ? FOUR : listOf(project("cloned-repo", "ready"))),
+      (c) => (c.method === "POST" && c.path === ADOPT_PATH ? { status: 200, body: { outcome: "project_adopted", name: "cloned-repo", path: `${BASE_DIR}/cloned-repo`, projectId: "3f2c9a4e-8b1d-4c7a-9e5f-0a1b2c3d4e5f", message: "project adopted", directory: "written" } } : undefined)
+    );
+    q('[data-ai-adopt="cloned-repo"]').click();
+    q("[data-ai-adopt-confirm]").click();
+    await vi.waitFor(() => expect(aiStatus()).toBe("✓ Adopted cloned-repo."));
+    expect(calls().filter((c) => c.method === "POST")).toEqual([{ method: "POST", path: ADOPT_PATH, body: { path: `${BASE_DIR}/cloned-repo` } }]);
+    await vi.waitFor(() => expect(label("cloned-repo")).toBe("cloned-repo — ○ start Claude here"));
+    expect(lists).toBe(2);
+  });
+
+  it("after an adoption the row offers nothing more until the new list is in: no second Confirm, no Adopt", async () => {
+    let lists = 0;
+    let release: (r: FetchReply) => void = () => undefined;
+    const second = new Promise<FetchReply>((resolve) => (release = resolve));
+    await opened(
+      () => (++lists === 1 ? FOUR : (second as unknown as FetchReply)),
+      (c) => (c.method === "POST" && c.path === ADOPT_PATH ? { status: 200, body: { outcome: "project_adopted", name: "cloned-repo", path: `${BASE_DIR}/cloned-repo`, projectId: "3f2c9a4e-8b1d-4c7a-9e5f-0a1b2c3d4e5f", message: "project adopted", directory: "written" } } : undefined)
+    );
+    q('[data-ai-adopt="cloned-repo"]').click();
+    q("[data-ai-adopt-confirm]").click();
+    await vi.waitFor(() => expect(aiStatus()).toBe("✓ Adopted cloned-repo."));
+    expect(q('[data-ai-project="cloned-repo"]').querySelectorAll("button")).toHaveLength(0);
+    expect(label("cloned-repo")).toBe("cloned-repo — ◇ not set up");
+    release(listOf(project("cloned-repo", "ready")));
+    await vi.waitFor(() => expect(label("cloned-repo")).toBe("cloned-repo — ○ start Claude here"));
+  });
+
+  it("a failed adoption puts the row back, so it can be tried again", async () => {
+    await opened(FOUR, (c) =>
+      c.method === "POST" && c.path === ADOPT_PATH
+        ? { status: 200, body: { outcome: "failed", name: "cloned-repo", path: "/x", projectId: null, message: "Adopt failed — the folder is not there any more", directory: "written" } }
+        : undefined
+    );
+    q('[data-ai-adopt="cloned-repo"]').click();
+    q("[data-ai-adopt-confirm]").click();
+    await vi.waitFor(() => expect(aiStatus()).toBe("✕ Adopt failed — the folder is not there any more"));
+    const row = q('[data-ai-project="cloned-repo"]');
+    expect(Array.from(row.querySelectorAll("button")).map((b) => [b.textContent, (b as HTMLButtonElement).disabled])).toEqual([["Adopt", false]]);
+    expect(row.querySelector("[data-ai-adopt-ask]")).toBeNull();
+  });
+
+  it("when step-up turns out to be unavailable, Confirm adopt is off but Cancel still works", async () => {
+    await opened(FOUR, onCreate({ status: 503, body: { error: "step_up_unavailable" } }));
+    q('[data-ai-adopt="cloned-repo"]').click();
+    typeName("my app");
+    createBtn().click();
+    await vi.waitFor(() => expect(aiStatus()).toBe("✕ step-up unavailable — login is disabled"));
+    expect(q<HTMLButtonElement>("[data-ai-adopt-confirm]").disabled).toBe(true);
+    expect(q<HTMLButtonElement>("[data-ai-adopt-cancel]").disabled).toBe(false);
+    q("[data-ai-adopt-cancel]").click();
+    expect(document.querySelector("[data-ai-adopt-ask]")).toBeNull();
+    expect(q<HTMLButtonElement>('[data-ai-adopt="cloned-repo"]').disabled).toBe(true);
+  });
+
+  it.each([
+    ["a file named Project.md is already there", { status: 200, body: { outcome: "failed", name: "cloned-repo", path: "/x", projectId: null, message: "Adopt failed — a file named Project.md is already there", directory: "written" } }, "✕ Adopt failed — a file named Project.md is already there"],
+    ["the name reads like a recorded project", { status: 409, body: { error: "name_taken", existing: { name: "Cloned_Repo", place: "ai_users" } } }, "! A project named Cloned_Repo exists. Nothing was created."],
+    ["the folder is not one of the base", { status: 400, body: { error: "refused_root" } }, "⚠ that folder is not directly inside the AI_Users projects folder — nothing was adopted"],
+    ["the folder's name is not allowed", { status: 400, body: { error: "refused_name" } }, "⚠ that folder's name is not allowed — nothing was adopted"]
+  ])("Confirm adopt when %s", async (_label, reply, words) => {
+    await opened(FOUR, (c) => (c.method === "POST" && c.path === ADOPT_PATH ? (reply as FetchReply) : undefined));
+    q('[data-ai-adopt="cloned-repo"]').click();
+    q("[data-ai-adopt-confirm]").click();
+    await vi.waitFor(() => expect(aiStatus()).toBe(words));
+  });
+
+  it("a ready row starts Claude in the project's folder; a row whose card does not match starts like a ready one", async () => {
+    await opened(FOUR, (c) =>
+      c.path === SESSIONS_PATH ? { status: 200, body: { tmuxSession: "Project-B", path: `${BASE_DIR}/Project-B`, outcome: "created_session", message: "session started" } } : undefined
+    );
+    q('[data-ai-project-row="Project-B"]').click();
+    await vi.waitFor(() => expect(document.querySelector('[data-project-tab="Project-B"]')).not.toBeNull());
+    expect(calls().find((c) => c.path === SESSIONS_PATH)).toEqual({ method: "POST", path: SESSIONS_PATH, body: { folder: `${BASE_DIR}/Project-B` } });
+    expect(document.querySelector("[data-session-dialog]")).toBeNull();
+    expect(q('[data-view="claude"]').getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("a mismatched row posts its folder too; a failed start is said in the dialog's status line", async () => {
+    await opened(FOUR, (c) => (c.path === SESSIONS_PATH ? { status: 400, body: { error: "refused_root" } } : undefined));
+    q('[data-ai-project-row="notes"]').click();
+    await vi.waitFor(() => expect(textOf("[data-session-status]")).toContain("refused"));
+    expect(calls().find((c) => c.path === SESSIONS_PATH)?.body).toEqual({ folder: `${BASE_DIR}/notes` });
+  });
+
+  it("a running row opens its Claude session instead of starting another", async () => {
+    await opened(FOUR);
+    q('[data-ai-project-row="Atlas"]').click();
+    expect(document.querySelector("[data-session-dialog]")).toBeNull();
+    expect(q('[data-project-tab="solo"]').getAttribute("aria-pressed")).toBe("true");
+    expect(calls().some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("what a machine reported is text: markup in a name stays text, nothing is written through innerHTML, and a row that is not a project is left out", async () => {
+    const hostile = '<img src=x onerror="window.__pwned = 1">';
+    const list = listOf(project(hostile, "ready"), project("<b>bold</b>", "not_set_up", { missing: ["<i>Project.md</i>"] }), { name: 42, path: null } as unknown as View);
+    bootConsole(
+      fleet(),
+      firstOf(
+        elevated,
+        (c) => (c.method === "GET" && c.path === AI_PATH ? list : undefined),
+        (c) => (c.path === PROJECTS_PATH ? OLD : undefined),
+        onCreate({ status: 409, body: { error: "name_taken", existing: { name: hostile, place: "ai_users" } } })
+      )
+    );
+    await api().refresh();
+    // The page is up (the test's own boot wrote the shell); from here on nothing may go through innerHTML.
+    const setter = spyInnerHtml();
+    q('[data-new-session="mac-mini"]').click();
+    await vi.waitFor(() => expect(qa("[data-ai-project]")).toHaveLength(2));
+    expect(q("[data-session-dialog]").querySelector("img, b, i")).toBeNull();
+    expect(qa("[data-ai-project-label]")[0]?.textContent).toBe(`${hostile} — ○ start Claude here`);
+    q("[data-ai-adopt]").click();
+    expect(textOf("[data-ai-adopt-ask]")).toContain("Add <i>Project.md</i> to <b>bold</b>?");
+    typeName("my app");
+    createBtn().click();
+    await vi.waitFor(() => expect(aiStatus()).toBe(`! A project named ${hostile} exists. Nothing was created.`));
+    expect(q("[data-session-dialog]").querySelector("img, b, i")).toBeNull();
+    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+    expect(setter).not.toHaveBeenCalled();
+  });
+
+  // ---- review round 1: findings R1-1, R1-4, R1-7 and R1-8 ----
+
+  it("a name that only a record holds says so, for Create and for Adopt: the list is not where to look [R1-1]", async () => {
+    const taken: FetchReply = { status: 409, body: { error: "name_taken", existing: { name: "Throwaway", place: "record" } } };
+    await opened(FOUR, firstOf(onCreate(taken), (c) => (c.method === "POST" && c.path === ADOPT_PATH ? taken : undefined)));
+    typeName("throwaway");
+    createBtn().click();
+    await vi.waitFor(() =>
+      expect(aiStatus()).toBe(
+        "! Pantheon already has a record of a project named Throwaway on this machine. Nothing was created. If its folder is not in the list, the record has to be removed first (see the user guide)."
+      )
+    );
+    q('[data-ai-adopt="cloned-repo"]').click();
+    q("[data-ai-adopt-confirm]").click();
+    await vi.waitFor(() =>
+      expect(aiStatus()).toBe(
+        "! Pantheon already has a record of a project named Throwaway on this machine. Nothing was adopted. If its folder is not in the list, the record has to be removed first (see the user guide)."
+      )
+    );
+  });
+
+  it("a directory file that a Projects.md of someone else's blocks is said in so many words [R1-4]", async () => {
+    await opened(listOf(), onCreate(created("project_created", "project created", "blocked")));
+    typeName("my app");
+    createBtn().click();
+    await vi.waitFor(() =>
+      expect(aiStatus()).toBe("✓ Created my_app. Start Claude in it from the list above. The directory file was not updated: a Projects.md that Pantheon did not write is in its place.")
+    );
+  });
+
+  it("folders the list leaves out are counted in a line of their own; with none left out the line is empty [R1-8]", async () => {
+    let dropped = 2;
+    const reply = (): FetchReply => ({ status: 200, body: { user: "karl", root: "/Users/karl/AI_Users/karl", base: BASE_DIR, projects: [project("Atlas", "ready")], dropped } });
+    await opened(reply, onCreate(created("project_created", "project created")));
+    expect(textOf("[data-ai-project-dropped]")).toBe("⚠ 2 folders in AI_Users are not shown — each has a name outside what Pantheon lists.");
+    expect(q("[data-ai-project-dropped]").getAttribute("data-state")).toBe("warn");
+    // The line follows every new list: one left out, then none.
+    dropped = 1;
+    typeName("my app");
+    createBtn().click();
+    await vi.waitFor(() => expect(textOf("[data-ai-project-dropped]")).toBe("⚠ 1 folder in AI_Users is not shown — it has a name outside what Pantheon lists."));
+    dropped = 0;
+    typeName("my app");
+    createBtn().click();
+    await vi.waitFor(() => expect(textOf("[data-ai-project-dropped]")).toBe(""));
+    expect(qa("[data-ai-project]")).toHaveLength(1);
+  });
+
+  /** Boot and open the dialog with the AI_Users list still on its way; `release` delivers it. */
+  const openedWaiting = async (old: FetchReply = OLD): Promise<(r: FetchReply) => void> => {
+    let release: (r: FetchReply) => void = () => undefined;
+    const waiting = new Promise<FetchReply>((resolve) => (release = resolve));
+    bootConsole(fleet(), firstOf(elevated, (c) => (c.path === AI_PATH ? (waiting as unknown as FetchReply) : undefined), (c) => (c.path === PROJECTS_PATH ? old : undefined)));
+    await api().refresh();
+    q('[data-new-session="mac-mini"]').click();
+    return release;
+  };
+
+  it("the keyboard starts on the dialog, not in the old form; once the AI_Users list is in, it is in the new project's name field [R1-7]", async () => {
+    const release = await openedWaiting();
+    expect(document.activeElement).toBe(q("[data-session-dialog]"));
+    release(listOf());
+    await vi.waitFor(() => expect(document.activeElement).toBe(q("[data-ai-new-project-name]")));
+  });
+
+  it("the keyboard is placed once: a later list, after a creation, leaves it where it is — even on the dialog itself [R1-7]", async () => {
+    let lists = 0;
+    await opened(() => (++lists, listOf()), onCreate(created("project_created", "project created")));
+    expect(document.activeElement).toBe(q("[data-ai-new-project-name]"));
+    typeName("my app");
+    q<HTMLElement>("[data-session-dialog]").focus();
+    createBtn().click();
+    await vi.waitFor(() => expect(lists).toBe(2));
+    await vi.waitFor(() => expect(textOf("[data-ai-project-state]")).not.toMatch(/^… listing/));
+    expect(document.activeElement).toBe(q("[data-session-dialog]"));
+  });
+
+  it("the keyboard is not pulled away from where the operator put it while the list was on its way [R1-7]", async () => {
+    const release = await openedWaiting();
+    q<HTMLInputElement>("[data-new-project-name]").focus();
+    release(listOf());
+    await vi.waitFor(() => expect(q<HTMLInputElement>("[data-ai-new-project-name]").disabled).toBe(false));
+    expect(document.activeElement).toBe(q("[data-new-project-name]"));
+  });
+
+  it("a machine without an AI_Users root: the keyboard goes to the old form's name field [R1-7]", async () => {
+    const release = await openedWaiting();
+    release({ status: 409, body: { error: "no_ai_users_root" } });
+    await vi.waitFor(() => expect(document.activeElement).toBe(q("[data-new-project-name]")));
+  });
+
+  it("Shift+Tab from the dialog itself stays inside the dialog: it wraps to the last control [R1-7]", async () => {
+    await openedWaiting();
+    const dlg = q("[data-session-dialog]");
+    expect(document.activeElement).toBe(dlg);
+    const back = keydown(dlg, { key: "Tab", shiftKey: true });
+    expect(back.defaultPrevented).toBe(true);
+    const buttons = dlg.querySelectorAll<HTMLButtonElement>("button:not([disabled])");
+    expect(document.activeElement).toBe(buttons[buttons.length - 1]);
+    expect(document.activeElement!.textContent).toBe("Close");
+  });
+
+  it("a machine with no old projects root: the first line does not warn about it, the old section says so itself, and its form is off — also after a refresh [R1-7]", async () => {
+    await opened(FOUR, () => undefined, elevated, { status: 409, body: { error: "no_projects_root" } });
+    await vi.waitFor(() => expect(textOf("[data-old-root-state]")).toBe("This machine has no old projects root — nothing to list here."));
+    expect(textOf("[data-session-status]")).toBe("");
+    const oldName = q<HTMLInputElement>("[data-new-project-name]");
+    const oldCreate = q<HTMLButtonElement>("[data-new-project]");
+    expect([oldName.disabled, oldCreate.disabled]).toEqual([true, true]);
+    // The section above it works, and the keyboard went there.
+    expect(qa("[data-ai-project]")).toHaveLength(4);
+    expect(document.activeElement).toBe(q("[data-ai-new-project-name]"));
+    // A refresh syncs every step-up gate of the page: the old form stays off.
+    await api().refresh();
+    expect([oldName.disabled, oldCreate.disabled]).toEqual([true, true]);
+  });
+
+  it("a machine with neither root: when the old form goes off under the keyboard, the keyboard is back on the dialog, never outside it [R1-7]", async () => {
+    let releaseOld: (r: FetchReply) => void = () => undefined;
+    const oldWaiting = new Promise<FetchReply>((resolve) => (releaseOld = resolve));
+    bootConsole(
+      fleet(),
+      firstOf(elevated, (c) => (c.path === AI_PATH ? { status: 409, body: { error: "no_ai_users_root" } } : undefined), (c) => (c.path === PROJECTS_PATH ? (oldWaiting as unknown as FetchReply) : undefined))
+    );
+    await api().refresh();
+    q('[data-new-session="mac-mini"]').click();
+    // No AI_Users root: the keyboard went to the old form's field — which the old list then switches off.
+    await vi.waitFor(() => expect(document.activeElement).toBe(q("[data-new-project-name]")));
+    releaseOld({ status: 409, body: { error: "no_projects_root" } });
+    await vi.waitFor(() => expect(q<HTMLInputElement>("[data-new-project-name]").disabled).toBe(true));
+    expect(document.activeElement).toBe(q("[data-session-dialog]"));
+  });
+
+  it("with an old projects root the line under the old heading stays empty and the old form is on [R1-7]", async () => {
+    await opened(FOUR);
+    await vi.waitFor(() => expect(qa("[data-project-row]")).toHaveLength(1));
+    expect(textOf("[data-old-root-state]")).toBe("");
+    expect(q<HTMLInputElement>("[data-new-project-name]").disabled).toBe(false);
+    expect(q<HTMLButtonElement>("[data-new-project]").disabled).toBe(false);
   });
 });
 

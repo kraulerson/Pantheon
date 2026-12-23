@@ -4,7 +4,12 @@ import { buildApp, bearerGuard, verifyStepUp } from "../src/http/app.js";
 import { SqliteRegistry, seedDefaults } from "../src/registry/sqlite-repository.js";
 import { RegistryService } from "../src/registry/service.js";
 import { McpRegistrationService } from "../src/registry/mcp-registration.js";
-import type { PollerLogger } from "../src/console/poller.js";
+import { createConsolePoller, type PollerLogger } from "../src/console/poller.js";
+import type { DirectoryRefresher } from "../src/console/project-directory.js";
+import { DEFAULT_CONSOLE_SETTINGS } from "../src/console/settings.js";
+import { SqliteConsoleStore } from "../src/console/store.js";
+import { SessionStore } from "../src/http/auth/session.js";
+import { StepUpWindow } from "../src/http/auth/step-up.js";
 
 const TOKEN = "super-strong-admin-token-0123456789abcdef";
 
@@ -676,5 +681,92 @@ describe("unexpected 500s are logged without the error's text (BUGS #85)", () =>
     expect(tooBig.statusCode).toBe(413);
     expect(tooBig.json()).toEqual({ error: "payload_too_large" });
     expect(lines).toEqual([]);
+  });
+});
+
+// Identity slice 1: with the console wired, a sign-in starts a refresh of every machine's generated Projects.md
+// (design §7.3: "regenerated … at sign-in"). It is started, never awaited, and can never change or break the sign-in.
+describe("sign-in renews the directory file when the console is wired (identity slice 1)", () => {
+  const PASSWORD = "correct-horse-battery-staple";
+  interface Line {
+    readonly level: "info" | "warn" | "error";
+    readonly obj: Record<string, unknown>;
+    readonly msg: string | undefined;
+  }
+  const capture = (): { log: PollerLogger; lines: Line[] } => {
+    const lines: Line[] = [];
+    const at =
+      (level: Line["level"]) =>
+      (a: object | string, msg?: string): void => {
+        lines.push(typeof a === "string" ? { level, obj: {}, msg: a } : { level, obj: a as Record<string, unknown>, msg });
+      };
+    return { log: { info: at("info"), warn: at("warn"), error: at("error") }, lines };
+  };
+  const consoleApp = (directory: DirectoryRefresher, log?: PollerLogger): FastifyInstance => {
+    const repo = new SqliteRegistry(":memory:");
+    seedDefaults(repo);
+    const registry = new RegistryService(repo);
+    const mcp = new McpRegistrationService({ createServer: vi.fn(), getServers: vi.fn(async () => ({ success: true, servers: [] })) } as never);
+    const store = new SqliteConsoleStore();
+    const exec = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    const quiet = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const poller = createConsolePoller({ registry, exec: exec as never, store, settings: DEFAULT_CONSOLE_SETTINGS, log: quiet });
+    return buildApp({
+      adminToken: TOKEN,
+      registry,
+      mcp,
+      operatorPassword: PASSWORD,
+      sessions: new SessionStore(),
+      ...(log ? { log } : {}),
+      console: { store, poller, settings: { ok: true, settings: DEFAULT_CONSOLE_SETTINGS }, exec: exec as never, mask: (t: string) => t, stepUp: new StepUpWindow(), log: quiet, directory }
+    });
+  };
+  const signIn = (app: FastifyInstance, password: string) =>
+    app.inject({ method: "POST", url: "/login", headers: { "content-type": "application/x-www-form-urlencoded" }, payload: `password=${encodeURIComponent(password)}` });
+
+  it("a sign-in starts refreshAll once and answers the redirect without waiting for it to finish", async () => {
+    let finish: () => void = () => undefined;
+    const refreshAll = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+    const app = consoleApp({ refresh: vi.fn(async () => "written" as const), refreshAll });
+    const res = await signIn(app, PASSWORD);
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toBe("/harness");
+    expect(refreshAll).toHaveBeenCalledTimes(1);
+    finish();
+  });
+
+  it("a wrong passphrase starts nothing", async () => {
+    const refreshAll = vi.fn(async () => undefined);
+    const app = consoleApp({ refresh: vi.fn(async () => "written" as const), refreshAll });
+    expect((await signIn(app, "wrong")).statusCode).toBe(401);
+    expect(refreshAll).not.toHaveBeenCalled();
+  });
+
+  it("a refresh that rejects later is one warn line with the error's class — never an unhandled rejection, never the error's text", async () => {
+    const { log, lines } = capture();
+    const refreshAll = vi.fn(async () => {
+      throw new RangeError("karl@192.168.1.192 detail");
+    });
+    const app = consoleApp({ refresh: vi.fn(async () => "written" as const), refreshAll }, log);
+    expect((await signIn(app, PASSWORD)).statusCode).toBe(302);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(lines.filter((l) => l.level === "warn")).toEqual([
+      { level: "warn", msg: "console directory: the refresh at sign-in failed", obj: { event: "console.directory_refresh_all_failed", errName: "RangeError" } }
+    ]);
+    expect(JSON.stringify(lines)).not.toContain("detail");
+  });
+
+  it("a refresher that throws at once is the sign-in hook's warn line, and the sign-in stands", async () => {
+    const { log, lines } = capture();
+    const refreshAll = vi.fn(() => {
+      throw new TypeError("boom");
+    });
+    const app = consoleApp({ refresh: vi.fn(async () => "written" as const), refreshAll: refreshAll as never }, log);
+    const res = await signIn(app, PASSWORD);
+    expect(res.statusCode).toBe(302);
+    expect(res.cookies.find((c) => c.name === "pantheon_session")).toBeDefined();
+    expect(lines.filter((l) => l.level === "warn").map((l) => l.obj)).toEqual([
+      { event: "auth.sign_in_hook_failed", errName: "TypeError", correlationId: expect.stringMatching(/^[0-9a-f-]{36}$/) as string }
+    ]);
   });
 });

@@ -103,6 +103,12 @@ export interface AuthRoutesOptions {
   readonly sessionTtlSec?: number;
   /** Structured logger for the sign-in / sign-out lines (BUGS #79); default {@link STDERR_LOGGER}. */
   readonly log?: PollerLogger;
+  /**
+   * Called once for each sign-in, after the session exists (identity slice 1: the directory files are renewed at
+   * sign-in). It is started, never awaited, and cannot change the answer: a throw is one `auth.sign_in_hook_failed`
+   * warn line with the error's class, and the redirect goes out as it would have.
+   */
+  readonly onSignIn?: () => void;
 }
 
 /** Mount the public /login (GET form, POST authenticate) and /logout routes. */
@@ -124,6 +130,14 @@ export function registerAuthRoutes(app: FastifyInstance, opts: AuthRoutesOptions
     }
     const id = opts.sessions.create();
     writeLog(log, "info", { event: "auth.login", outcome: "signed_in", sessionIdHash: sessionIdHash(id), correlationId: req.id }, "operator signed in");
+    if (opts.onSignIn !== undefined) {
+      try {
+        opts.onSignIn();
+      } catch (err) {
+        // The class only: an error's own text may name a machine account or a path.
+        writeLog(log, "warn", { event: "auth.sign_in_hook_failed", errName: err instanceof Error ? err.name : typeof err, correlationId: req.id }, "sign-in hook failed");
+      }
+    }
     setCookie(reply, id, ttl, opts.secureCookies ?? false, cookiePath(requestBase(req)));
     reply.redirect(withBase(requestBase(req), "/harness"));
   });

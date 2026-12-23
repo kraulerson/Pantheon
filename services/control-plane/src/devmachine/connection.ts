@@ -18,9 +18,9 @@
  * {@link SshConnectionError} — never a raw error, never key material.
  *
  * The remote command is the branded {@link RemoteCommand} type: it can only be minted by the
- * allow-listing builders in `tmux.ts`, `console/probe-command.ts`, `console/deliver-command.ts` and
- * `console/session-command.ts`, so a plain attacker-influenced string cannot reach `exec` without a
- * deliberate cast (TM-020).
+ * allow-listing builders in `tmux.ts`, `console/probe-command.ts`, `console/deliver-command.ts`,
+ * `console/session-command.ts` and `console/project-command.ts`, so a plain attacker-influenced string
+ * cannot reach `exec` without a deliberate cast (TM-020).
  *
  * The ssh2 client is injected via {@link SshClientFactory} so the lifecycle is unit-testable; the
  * default factory wraps the real `ssh2.Client`.
@@ -33,8 +33,8 @@ import { type SshTarget } from "./provisioning.js";
 
 /**
  * A remote command that has passed allow-list validation. Minted ONLY by the allow-listing builders in
- * `tmux.ts`, `console/probe-command.ts`, `console/deliver-command.ts` and `console/session-command.ts` — the
- * brand makes an unvalidated string a compile error at the exec seam.
+ * `tmux.ts`, `console/probe-command.ts`, `console/deliver-command.ts`, `console/session-command.ts` and
+ * `console/project-command.ts` — the brand makes an unvalidated string a compile error at the exec seam.
  */
 export type RemoteCommand = string & { readonly __brand: "RemoteCommand" };
 

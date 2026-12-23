@@ -253,6 +253,52 @@ review and rulings R1–R6); ADR-0010.
   Submit audit append-only (R6, D8); terminal menus read-only in v1 (R5); nothing a session wrote
   is ever sent back into a session.
 
+### Amendment — 2026-12-22: identities for terminal sessions, projects and the profile provisions promoted above the cutline
+
+Binding. Rulings: `APPROVAL_LOG.md` (rows 2026-12-19 to 2026-12-22); design
+`docs/superpowers/specs/2026-12-19-identities-projects-profiles-design.md` (approved 2026-12-22 after
+one builder check and Karl's review of clickable mockups); ADR-0012.
+
+- **Promoted above the cutline (new MVP scope by explicit Orchestrator ruling):** identities for
+  terminal sessions. From Pantheon the operator creates an identity from a template, gives it a
+  project in the layout `AI_Users/<system user>/<AI system>/<project>`, and starts or reopens a
+  Claude Code session as that identity. Built in eight slices (design §11.1): projects in the new
+  layout; templates and T0 approval; identities; sessions as an identity; the session pane
+  (scrolling, "Latest", an input box); memory; sub-identity calls; upload and download. UAT after
+  every second slice. The migration of the existing project folders is a later plan with its own
+  approval.
+- **§2's "New-identity provisioning orchestrator (#5 "new")" stays below the line.** It is the
+  chat-side item (Gitea repository, Qdrant collection, HMAC key and Peta user in one transaction);
+  this amendment does not build it.
+- **One operator stands (G1).** The Will-Not-Have "public / multi-tenant exposure" is unchanged.
+  Three provisions are built for a later ruling on more users: an owner on every record; the
+  projects root and settings per profile; one place that answers which machine account a user
+  uses. Until people have separate machine accounts nobody else is given a login.
+- **The chat-side identity plan stays parked (H2).** Gateway enforcement (CC3) keeps governing it.
+  **Identities for terminal sessions are bound by the AI application's own controls** (Claude
+  Code's permission rules) and by modules the user installs (Solo Orchestrator, the CDF
+  guardrails); the harness adds no enforcement of its own for them. Accepted residual: TM-028.
+- **"Runtime identity context-injection" (Will-Not-Have) is kept and made precise for terminals:**
+  an identity and its T0 are fixed when a conversation starts; a sub-identity is a separate run,
+  never a swap inside a running conversation.
+- **Two binding shapes of the 2026-10-16 amendment are narrowed** (Karl, 2026-12-20):
+  - "Nothing installed on dev machines" becomes: every file Pantheon writes on a dev machine lives
+    inside the user's `AI_Users` folder. Services an identity needs, such as a memory store, may
+    be installed on a dev machine. Pantheon installs none in the first version and writes nothing
+    into the account's home configuration.
+  - "Nothing a session wrote is ever sent back into a session" keeps governing everything Pantheon
+    relays. Named exception: identities reside in the user's project folders, so an identity's own
+    profile in its own project, and a profile the operator copies between projects, are read into
+    that identity's later sessions on the machine. They are never stored on the Pantheon server.
+- **Binding shapes of this amendment:** T0 reaches a session only from Pantheon's store and is
+  approved inside the passphrase window; which template and which memory an identity has is
+  decided by Pantheon's record, not by files on the machine; rule tiers T0 / T1 / T2, with T1 and
+  T2 per project (N1); order of authority T0, then the operator's global rules and the project's
+  own rules, then T1, then T2; an AI-initiated call of a sub-identity needs the operator's approval
+  every time; the session input box follows the rules of Submit (TM-025, TM-031); Pantheon never writes
+  into a project's `CLAUDE.md` or `.claude/`.
+- **Added to the Post-MVP backlog (§6).**
+
 ### Resolved Decisions
 
 Each decision below resolves an open question or ambiguity surfaced in the Phase 0 artifacts. These are binding on Phase 1+.
@@ -282,6 +328,7 @@ Each decision below resolves an open question or ambiguity surfaced in the Phase
 - **Prompt-master isolated rewriter (#12).** Opt-in per-message rewrite on Alden-1, shown beside the original with a diff, never auto-substituted. Justified when: the operator repeatedly wants drafting assistance and the isolation guarantees (no tools/identity/authz) are verified.
 - **Gateway management GUI (#11 GUI).** A custom UI over the admin REST API. Justified when: driving registrations via the API directly becomes a friction point at the operator's actual usage volume.
 - **Additional backends — 7900XTX local + cloud (#5).** Add to the data-driven backend list with per-backend binding. Justified when: the hardware/endpoints exist.
+- **From the identity design (amendment 2026-12-22; design §12).** Local sessions on the computer Pantheon runs on; an installable application version; AI systems other than Claude Code; a local LLM through Claude Code; Windows dev machines; approved rules travelling between projects ("two shelves", a copy offer); an identity or project on more than one machine; a per-project module choice at creation (Solo Orchestrator, CDF guardrails); a profile settings page; installing a memory store from Pantheon; buttons for terminal menus; more than one user. Each needs its own ruling before it is built.
 
 ---
 

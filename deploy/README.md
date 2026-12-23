@@ -240,6 +240,80 @@ exists when the console creates a session in it.
 Also check at deploy: a first live Submit against a throwaway session on each machine, and that the
 6 s Submit budget and the 0.5 s settle hold on a machine that is waking up.
 
+## Identity slice 1: deploy notes (2026-12-22)
+
+Slice 1 (Feature 17) lets the Console list, create and adopt projects in the new layout
+`<aiUsersRoot>/Claude/<project>` on a dev machine. It adds one key to the settings file, one table and
+one column to the database, and it is the first feature with which Pantheon writes files on a dev
+machine. Interface: `docs/api and interfaces/console-projects.md`.
+
+**The `profiles` key.** Without it the page says *no AI_Users root configured for this machine* in the
+new section and everything else works as before. The file must hold exactly one profile; its key is
+the user's name (a lowercase letter, then lowercase letters, digits, `_` or `-`, up to 32). Under it,
+`machines` maps a registered machine's logical name to `aiUsersRoot`, an absolute path of at most 400
+bytes under the same rules as `projectsRoot` (no single quote, `#`, control character or `..` segment).
+`<aiUsersRoot>/Claude` must not equal, contain or lie inside the same machine's `projectsRoot`. Pantheon
+does not guess a home folder: each root is written out in full.
+
+| Machine | `projectsRoot` (unchanged) | `aiUsersRoot` |
+|---|---|---|
+| Mac-Mini | `/Users/karl/Documents/Claude Projects` | set at the deploy; Karl confirms it on the change card |
+| Linux-Dev | `/development/Claude Projects` | set at the deploy; Karl confirms it on the change card |
+
+The shape, with example paths:
+
+```json
+{
+  "machines": {
+    "Mac-Mini":  { "projectsRoot": "/Users/karl/Documents/Claude Projects" },
+    "Linux-Dev": { "projectsRoot": "/development/Claude Projects" }
+  },
+  "profiles": {
+    "karl": {
+      "machines": {
+        "Mac-Mini":  { "aiUsersRoot": "/Users/karl/AI_Users/karl" },
+        "Linux-Dev": { "aiUsersRoot": "/development/AI_Users/karl" }
+      }
+    }
+  }
+}
+```
+
+Back the settings file up before editing it; it is read once at start, so restart the admin service
+afterwards. A refused entry disables the Console module only, with a banner naming the entry. After the
+restart the service log holds `console.routes_mounted` with `settingsOk: true`.
+
+**The database.** The first start with this build creates the table `console_project` and adds the
+nullable column `console_submit_log.owner` (both additive, no migration step). Back the database file up
+first, as for any deploy. An older build does not read either, so a rollback needs nothing removed.
+
+**What Pantheon writes on a dev machine, and where.** Only inside the configured root:
+`<aiUsersRoot>/Claude/<project>/` (the five folders, `Project.md`, a git repository with one first
+commit by `Pantheon <pantheon@localhost>`), `<aiUsersRoot>/Projects.md`, and for a moment
+`<aiUsersRoot>/.Projects.md.tmp`. The first **Create project** makes the root (`mkdir -p
+<aiUsersRoot>/Claude`); the directory file never makes it, so `Projects.md` appears after the first
+project. A root that is not there lists as "no projects" — so does a mistyped root or a disk that is not
+mounted: check each root by hand at the deploy.
+
+**Machine prerequisites to verify at deploy** (not yet checked on either machine for this feature):
+- **`git`** for the login user the harness connects as: Create answers *git is not installed on the
+  machine* without it. Check with `git --version` on the machine.
+- **`base64`** with `-d`: every project command stops (exit 126) without it. Check with
+  `printf 'eA==' | base64 -d` on the machine; it prints `x`.
+
+**`Projects.md`.** It is rewritten after every create and adopt and at each operator sign-in. A
+`Projects.md` in the root that Pantheon did not write (or a link of that name) is left as it is: the page
+then says the directory file was not updated, and the log holds `console.directory_refresh` with
+`outcome: "blocked"` at warn. Rename or remove that file to let Pantheon write its own.
+
+**Records outlive folders.** Pantheon never removes a project's record because its folder is not listed.
+A project whose folder was removed or renamed on the machine keeps its name: bring it back by making the
+folder again under that name and adopting it. Removing a record for good is a change to the database on
+the VM; there is no page action for it yet, and it is done under a change card.
+
+Also check at deploy (the plan's live check): create one project on each machine, start Claude in it,
+confirm that a near-identical name is refused, adopt a hand-made folder, and read `Projects.md`.
+
 ## Which build is live?
 
 `curl -sI https://pantheon.ferrumcorde.com/harness/assets/harness.css | grep -i x-pantheon-build`

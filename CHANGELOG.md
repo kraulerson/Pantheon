@@ -19,6 +19,91 @@ for handoff clarity. Categories are ordered by impact severity.
 
 ## [Unreleased]
 
+<!-- Identity slice 1 — projects in the AI_Users layout (Feature 17; Karl's ruling X1, 2026-12-22; builder calls P1 to P9) -->
+
+### Security
+- 2026-12-22 **Four new remote commands, all allow-listed (TM-020, TM-034).** The scan of `<aiUsersRoot>/Claude`, the
+  creation of a project, the adoption of a folder and the write of `Projects.md` are each minted by one builder in
+  `src/console/project-command.ts` behind `mintScript`: every value passes its allow-list before any command text
+  exists and is then single-quoted, and the card and the directory text travel only as canonical base64. Everything a
+  machine reports is `trusted:false`: a folder is listed only when its path is exactly `<base>/<its name>` and the
+  console mask leaves it unchanged, and a project is ready only when its card's Project ID is the ID of one of
+  Pantheon's own records for that folder. Create and Adopt sit behind the passphrase window and write an `attempted`
+  row before any dial and a `result` row after, each with the owner. A link is never followed, and a `Projects.md`
+  that Pantheon did not write is never replaced.
+- 2026-12-22 **One review, eleven findings fixed before the commit.** A fresh top-tier reviewer found no way to make a
+  script run a wrong command or leave the configured root, and five Important and nine Minor defects elsewhere. Fixed
+  test-first: a project whose card went missing can be adopted again for the same record; the quoting test can now
+  fail (every script is also run under a root with a space and shell characters); `Projects.md` takes a ready
+  project's row from Pantheon's record, not from a card a session can rewrite; a hand-written `Projects.md` is left
+  alone; a creation that stops at `git init` leaves a folder Adopt can finish. Audit and residuals:
+  `docs/security-audits/identity-slice-1-projects-security-audit.md`.
+- 2026-12-22 **Second review, on pull request #2 (verdict: major concerns; fixed before the merge).** A folder of the
+  old projects root is written into `Projects.md` only when every part of its path below the root is a listable
+  name; the others are counted in one line and no word of their path is written (the old list goes two levels deep
+  and held a parent folder to no name rule). The purpose line also refuses variation selectors, the combining
+  grapheme joiner, the Hangul fillers and the braille blank. A link named `Projects.md` that points to a folder is
+  reported as a foreign file, like any other link of that name. Two tests pin that the card-restore branch of Adopt
+  is limited to this owner and this machine.
+- 2026-12-22 **Dependency audit green again (BUGS #101).** `npm audit fix` in `services/control-plane`, lockfile
+  only: `parse5` 8.0.1 → 8.1.1 (high, GHSA-wp8c-jm64-5g84; test environment only), `semver` 7.8.4 → 7.8.6
+  (moderate, GHSA-rfgr-cjwv-66j6), `hono` 4.13.19 → 4.13.28 (low, GHSA-fchq-xxfc-3c5m), and `entities` 8.0.0 →
+  9.0.0 under `parse5`. The ranges are pinned in `test/dependency-floors.test.ts`. The red audit step had also kept
+  CI's seven later steps from running.
+
+### Data Model
+- 2026-12-22 **New table `console_project`; new nullable column `console_submit_log.owner`.** Both additive (ruling A):
+  `CREATE TABLE IF NOT EXISTS` and an `ALTER TABLE … ADD COLUMN` guarded by `PRAGMA table_info`, so an existing
+  database gains them at the next start and keeps its rows. `console_project` holds Pantheon's record of each project
+  (owner, machine, AI system, name, comparison key, path, origin `created` or `adopted`, state `pending` or `ready`),
+  unique on `(owner, machine, ai_system, name_key)` and on `(machine, path)`. The audit table takes four more
+  outcomes: `project_created`, `project_created_uncommitted`, `project_adopted`, `refused_name_taken`. **Rollback:**
+  an older build does not read the table or the column (its queries name their columns); nothing has to be removed.
+
+### Added
+- 2026-12-22 **Projects in the new layout: list, create, adopt (Feature 17).** With a `profiles` key in the console
+  settings file (`profiles.<user>.machines.<machine>.aiUsersRoot`), **+ New session** shows the projects in
+  `<aiUsersRoot>/Claude` on that machine. **Create project** makes the folder with `Project.md`, the folders
+  `Identity`, `Project_Files`, `Artifacts`, `Handoff_docs` and `Skills`, a git repository and one first commit by
+  `Pantheon <pantheon@localhost>`; the name uses letters, digits, `_` and `-` and is refused when it reads like an
+  existing project's (ignoring capitals, spaces, `_` and `-`) in the new layout, in Pantheon's records or under the
+  old root. A folder Pantheon did not make is listed as "not set up" and **Adopt**, after a confirmation, adds the
+  card and the missing folders without moving, renaming or committing anything. Creating does not start a session;
+  a project is started from its row.
+- 2026-12-22 **`Projects.md`, a generated directory of the user's projects on a machine,** written into the
+  `AI_Users` root after every create and adopt and at each sign-in: ready projects with their last session and a
+  one-line purpose, folders not set up yet, and folders not yet moved from the old root.
+- 2026-12-22 Routes `GET /console/api/machines/:name/ai-projects`, `POST /console/api/machines/:name/ai-projects` and
+  `POST /console/api/machines/:name/ai-projects/adopt` (`docs/api and interfaces/console-projects.md`).
+
+### Changed
+- 2026-12-22 **The New session dialog has three sections,** "Projects in AI_Users", "New project" and "Folders under
+  the old projects root (until they are moved)". The old list and its **Create project** work as before. The
+  keyboard no longer starts in the old form: it starts on the dialog and goes to the new project's name field once
+  that list is in (to the old form's field on a machine without an AI_Users root).
+- 2026-12-22 `POST /console/api/machines/:name/sessions` also admits a folder that is exactly
+  `<aiUsersRoot>/Claude/<name>`. A sign-in now also renews the directory files in the background.
+
+### Documentation
+- 2026-12-22 FEATURES.md (Feature 17); PROJECT_BIBLE §3, §4 (TM-030, TM-034), §5 (`console_project`, DM-7), §9 (C.9,
+  C.10); the user guide ("Projects in the AI_Users layout", the `profiles` key, troubleshooting); `deploy/README.md`
+  (deploy notes); ADR-0012 follow-up with the builder calls P1 to P9 and the review rulings.
+
+<!-- Identities, projects and profiles: design approved (Karl's rulings G1, H2, K1, L2, N1, S1 and Z1, 2026-12-19 to 2026-12-22) -->
+
+### Documentation
+- 2026-12-22 **Identities for terminal sessions: design approved, nothing built yet.** New scope above the MVP
+  cutline by Karl's ruling: from Pantheon he creates an identity from a template, gives it a project in the layout
+  `AI_Users/<system user>/<AI system>/<project>`, and starts or reopens a Claude Code session as that identity, in
+  eight slices. Recorded in the design
+  `docs/superpowers/specs/2026-12-19-identities-projects-profiles-design.md`, ADR-0012, the PRODUCT_MANIFESTO §5
+  amendment of 2026-12-22 (with twelve backlog entries in §6), nine APPROVAL_LOG rows, and PROJECT_BIBLE §3
+  (ADR-0012), §4 (threat rows TM-028 to TM-034, planned, provisional severities), §5 (DM-7), §7 (T0 approval inside
+  the passphrase window) and §9 (C.10). The mockup he reviewed is kept as
+  `docs/design/2026-12-20-identity-screens-mockup.html`. Two binding shapes of the 2026-10-16 amendment are narrowed:
+  Pantheon may write files on a dev machine inside the user's `AI_Users` folder, and an identity's own profile is
+  read into its later sessions.
+
 <!-- BUGS #100 (Karl's rulings W1, 2026-12-08, and R1, 2026-12-17) -->
 
 ### Fixed

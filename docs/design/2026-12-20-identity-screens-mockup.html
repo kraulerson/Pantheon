@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pantheon — identity screens (mockup)</title>
+<style>
+  :root { --bg:#0e1a2b; --panel:#15253c; --panel2:#1b3050; --line:#4a6187; --text:#eaf0f8; --muted:#aebcd0; --hi:#8cc4ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  header.top { padding:10px 18px; border-bottom:2px solid var(--line); display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
+  .tag { border:2px dashed var(--line); padding:2px 8px; font-size:13px; }
+  nav.tabs { display:flex; gap:6px; padding:10px 18px 0; flex-wrap:wrap; }
+  button { font:inherit; color:var(--text); background:var(--panel2); border:2px solid var(--line); border-radius:6px; padding:6px 12px; cursor:pointer; }
+  button:hover { border-color:var(--hi); }
+  button[aria-pressed="true"], button.on { border-style:double; border-width:4px; border-color:var(--hi); font-weight:700; }
+  button[disabled] { opacity:.55; cursor:not-allowed; border-style:dotted; }
+  main { padding:16px 18px 60px; max-width:1180px; }
+  section.screen { display:none; }
+  section.screen.show { display:block; }
+  h2 { margin:6px 0 4px; font-size:20px; }
+  p.sub { margin:0 0 12px; color:var(--muted); }
+  .frame { border:2px solid var(--line); border-radius:8px; background:var(--panel); overflow:hidden; }
+  .bar { display:flex; gap:8px; align-items:center; padding:8px 10px; border-bottom:2px solid var(--line); flex-wrap:wrap; }
+  .bar .sp { flex:1; }
+  .cols { display:flex; min-height:380px; }
+  .side { width:270px; border-right:2px solid var(--line); display:flex; flex-direction:column; }
+  .side.closed { width:54px; }
+  .side.closed .list, .side.closed .foot, .side.closed .ttl span { display:none; }
+  .side .ttl { display:flex; justify-content:space-between; align-items:center; padding:8px 10px; border-bottom:1px solid var(--line); font-weight:700; }
+  .list { flex:1; padding:6px; }
+  .proj { margin:4px 0 10px; }
+  .proj > div:first-child { font-weight:700; padding:2px 4px; }
+  .sess { display:block; width:100%; text-align:left; margin:3px 0; }
+  .foot { padding:8px; border-top:1px solid var(--line); }
+  .mainp { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .term { flex:1; margin:10px; padding:10px 12px; background:#081220; border:1px solid var(--line); border-radius:4px; font:13px/1.5 ui-monospace,Menlo,Consolas,monospace; white-space:pre-wrap; height:300px; max-height:300px; overflow-y:scroll; }
+  .inbox { margin:0 10px 10px; display:flex; gap:8px; align-items:flex-start; }
+  textarea, input[type=text], select { font:inherit; color:var(--text); background:#081220; border:2px solid var(--line); border-radius:6px; padding:6px 8px; }
+  textarea { flex:1; min-height:54px; }
+  .q { margin:16px 0 0; padding:12px 14px; border:2px dashed var(--hi); border-radius:8px; }
+  .q h3 { margin:0 0 6px; font-size:16px; }
+  .opts { display:flex; gap:8px; flex-wrap:wrap; }
+  .note { color:var(--muted); font-size:14px; margin:6px 0 0; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+  .card { border:2px solid var(--line); border-radius:8px; padding:12px 14px; background:var(--panel); margin:10px 0; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  pre { margin:8px 0; padding:10px 12px; background:#081220; border:1px solid var(--line); border-radius:4px; font:13px/1.5 ui-monospace,Menlo,Consolas,monospace; overflow:auto; }
+  .ok::before { content:"✓ "; } .warn::before { content:"! "; } .no::before { content:"✕ "; }
+  .msg { margin:8px 0; padding:8px 10px; border-left:6px double var(--hi); background:var(--panel2); }
+  .hide { display:none !important; }
+  .diff div { padding:1px 6px; }
+  .diff .rm { border-left:6px dotted var(--text); text-decoration:line-through; }
+  .diff .ad { border-left:6px solid var(--text); font-weight:700; }
+</style>
+</head>
+<body>
+<header class="top">
+  <strong>Pantheon — identity screens</strong>
+  <span class="tag">MOCKUP version 2 — nothing here is live, nothing is saved</span>
+  <span class="note">Archived copy of the mockup Karl reviewed and accepted on 2026-12-22 (S1); only this note differs from the file he saw. Click around. The dashed boxes were questions: he answered them on 2026-12-22 (design §3), and clicks are not recorded here. Design: docs/superpowers/specs/2026-12-19-identities-projects-profiles-design.md</span>
+</header>
+<nav class="tabs" aria-label="Screens">
+  <button data-screen="page" aria-pressed="true">1 The page</button>
+  <button data-screen="dialog">2 New / Existing</button>
+  <button data-screen="project">3 New project</button>
+  <button data-screen="identity">4 New identity</button>
+  <button data-screen="t0">5 Approve T0</button>
+  <button data-screen="files">6 Upload / Download</button>
+</nav>
+<main>
+
+<!-- 1 THE PAGE -->
+<section class="screen show" id="s-page">
+  <h2>1 The page</h2>
+  <p class="sub">Your whiteboard's page, built onto today's Console page. Try: a session on the left, the « arrow, + New, Upload / Download.</p>
+  <div class="frame">
+    <div class="bar" id="bar-machines">
+      <strong>Machine:</strong>
+      <button class="on">Mac-Mini — ✓ ready</button>
+      <button>Linux-Dev — ✓ ready</button>
+      <span class="sp"></span>
+      <button onclick="show('dialog')">+ New</button>
+    </div>
+    <div class="cols">
+      <div class="side" id="side">
+        <div class="ttl"><span>Sessions</span><button onclick="toggleSide()" aria-label="Collapse or open the session list" id="sidebtn">«</button></div>
+        <div class="list">
+          <div class="proj"><div>! Project-B</div>
+            <button class="sess on" onclick="pick(this,'Project-B · Leonardo')">Leonardo — primary<br>! NEEDS YOU</button>
+            <button class="sess" onclick="pick(this,'Project-B · Michelangelo')">Michelangelo — sub-identity<br>✓ idle</button>
+          </div>
+          <div class="proj"><div>⟳ Project-A</div>
+            <button class="sess" onclick="pick(this,'Project-A · Michelangelo')">Michelangelo — primary<br>⟳ WORKING</button>
+          </div>
+          <div class="proj"><div>○ lancache_orchestrator</div>
+            <button class="sess" onclick="pick(this,'lancache_orchestrator · no identity')">no identity — old folder<br>✓ idle</button>
+          </div>
+        </div>
+        <div class="foot"><button onclick="show('files')">Upload / Download</button></div>
+      </div>
+      <div class="mainp">
+        <div class="bar"><strong id="title">Project-B · Leonardo</strong><span class="sp"></span><span id="pos">[=] at the latest line</span><button id="latest" onclick="latest()">↓ Latest</button><span>[✓] connected to Mac-Mini</span></div>
+        <div class="term" id="term" onscroll="pos()" tabindex="0" aria-label="Terminal output; scroll to read earlier lines">● Reading services/control-plane/migrations/0007_orders_lock.sql
+● Reading services/control-plane/src/orders/store.ts
+● Reading services/control-plane/test/orders-store.test.ts
+● Ran the migration against a copy of the database: 14 s, table locked for 11 s.
+● Checked how the three writers behave while the table is locked: two retry, one fails.
+● Wrote a note of the failing writer to Artifacts/0007-lock-findings.md
+● Looked for the same pattern in migrations 0001 to 0006: none take a table lock.
+● Tried the migration in two steps (add column, then backfill in batches): no long lock.
+● Test suite after the two-step version: 212 passed.
+● The two-step version changes the rollout order. That is a design choice, not mine alone.
+
+● The migration adds a lock on the orders table. I'd like a second opinion.
+
+  Bash(call-identity Michelangelo "Review migration 0007 for lock risks")
+  Leonardo wants to call the sub-identity Michelangelo.
+  Do you want to proceed?
+  ❯ 1. Yes
+    2. No
+</div>
+        <div class="inbox" id="box-input">
+          <textarea id="boxtext" aria-label="Text to send to the session" placeholder="Type here, then Send"></textarea>
+          <div><button onclick="sendBox()">Send</button><div class="note">Asks for your passphrase<br>once every 15 minutes.</div></div>
+        </div>
+        <p class="note" style="margin:0 10px 10px">A menu like the Yes / No above is answered by clicking into the terminal and pressing its key, as today.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>Your answers, built in (version 2)</strong>
+    <ul>
+      <li>"#1" and "#2" are machines: the top bar is the machine bar.</li>
+      <li>"Terminal Input" is a separate box with a Send button.</li>
+      <li>The terminal scrolls. Scroll it up: the label says how far you are from the end, and "↓ Latest" brings you back.</li>
+    </ul>
+  </div>
+  <div class="q">
+    <h3>Question: answering a menu such as the Yes / No above</h3>
+    <div class="opts">
+      <button data-choice="menu-by-key-in-terminal">Clicking into the terminal and pressing the key is fine (as today)</button>
+      <button data-choice="menu-wants-buttons">I want buttons under the terminal for the options shown</button>
+    </div>
+    <p class="note">Buttons for menus are a separate piece of work: the page has to be sure which menu is on screen before it presses a key for you.</p>
+  </div>
+</section>
+
+<!-- 2 NEW / EXISTING -->
+<section class="screen" id="s-dialog">
+  <h2>2 "+ New": New or Existing</h2>
+  <p class="sub">One dialog. Until your old folders are migrated it has a third choice.</p>
+  <div class="row">
+    <button id="d-new" class="on" onclick="dlg('new')">New</button>
+    <button id="d-ex" onclick="dlg('ex')">Existing</button>
+    <button id="d-old" onclick="dlg('old')">Old folders (until migrated)</button>
+  </div>
+
+  <div id="p-new">
+    <div class="card" id="n1"><strong>Step 1 of 3 — Project</strong>
+      <div class="row"><label><input type="radio" name="np" checked> A project you have:</label>
+        <select aria-label="Project"><option>Project-B</option><option>Project-A</option></select></div>
+      <div class="row"><label><input type="radio" name="np"> A new project</label> <button onclick="show('project')">Open "New project" (screen 3)</button></div>
+      <div class="row"><button onclick="step(2)">Next</button></div>
+    </div>
+    <div class="card hide" id="n2"><strong>Step 2 of 3 — Who works in it</strong>
+      <div class="row"><label><input type="radio" name="ni" checked> Leonardo — primary</label></div>
+      <div class="row"><label><input type="radio" name="ni"> Michelangelo — sub-identity</label></div>
+      <div class="row"><label><input type="radio" name="ni"> No identity (a plain session, as today)</label></div>
+      <div class="row"><button onclick="show('identity')">Add an identity to this project (screen 4)</button></div>
+      <div class="row"><button onclick="step(1)">Back</button><button onclick="step(3)">Next</button></div>
+    </div>
+    <div class="card hide" id="n3"><strong>Step 3 of 3 — Start</strong>
+      <table>
+        <tr><th>Machine</th><td>Mac-Mini</td></tr>
+        <tr><th>Project</th><td>Project-B</td></tr>
+        <tr><th>Identity</th><td>Leonardo (primary)</td></tr>
+        <tr><th>T0</th><td class="ok">template "Engineer", version 3, approved by you</td></tr>
+        <tr><th>Memory</th><td class="ok">Leonardo's own store, on this machine</td></tr>
+      </table>
+      <div class="row"><button onclick="step(2)">Back</button><button onclick="document.getElementById('started').classList.remove('hide')">Start session</button></div>
+      <div class="msg hide" id="started"><span class="ok">Session started: Project-B · Leonardo.</span> <button onclick="show('page')">Go to the page</button></div>
+    </div>
+  </div>
+
+  <div id="p-ex" class="hide">
+    <div class="card"><strong>Your projects</strong>
+      <table>
+        <tr><th>Project</th><th>AI system</th><th>Identities</th><th>Last session</th><th></th></tr>
+        <tr><td>Project-B</td><td>Claude</td><td>Leonardo (primary), Michelangelo (sub)</td><td>2 hours ago</td><td><button onclick="document.getElementById('ex-s').classList.remove('hide')">Open</button></td></tr>
+        <tr><td>Project-A</td><td>Claude</td><td>Michelangelo (primary)</td><td>yesterday</td><td><button>Open</button></td></tr>
+      </table>
+    </div>
+    <div class="card hide" id="ex-s"><strong>Project-B — sessions</strong>
+      <table>
+        <tr><th>Identity</th><th>Latest conversation</th><th></th></tr>
+        <tr><td>Leonardo (primary)</td><td>2 hours ago · 3 earlier conversations ▸</td><td><button onclick="show('page')">Reopen</button></td></tr>
+        <tr><td>Michelangelo (sub)</td><td>yesterday</td><td><button onclick="show('page')">Reopen</button></td></tr>
+      </table>
+      <p class="note">Reopen continues the latest conversation. The earlier ones stay listed.</p>
+    </div>
+  </div>
+
+  <div id="p-old" class="hide">
+    <div class="card"><strong>Folders under your old projects folder</strong>
+      <p class="note">Started as today: plain <code>claude</code>, no identity. This list goes away when the migration has moved them.</p>
+      <div class="row"><button>lancache_orchestrator</button><button>homelab</button><button>pantheon-harness</button></div>
+    </div>
+  </div>
+</section>
+
+<!-- 3 NEW PROJECT -->
+<section class="screen" id="s-project">
+  <h2>3 New project</h2>
+  <p class="sub">Type a name. Try "game shelf" to see the duplicate check, or a name with a slash.</p>
+  <div class="card">
+    <div class="row"><label>Machine <select aria-label="Machine"><option>Mac-Mini</option><option>Linux-Dev</option></select></label></div>
+    <div class="row"><label>Name <input type="text" id="pname" value="Game shelf" oninput="pcheck()" aria-label="Project name"></label></div>
+    <div class="msg" id="pmsg"></div>
+    <pre id="ptree"></pre>
+    <div class="row"><button id="pcreate" onclick="pcreated()">Create project</button></div>
+    <div class="msg hide" id="pdone"></div>
+  </div>
+  <div class="card"><strong>Folders Pantheon did not create</strong>
+    <table>
+      <tr><td>some-clone</td><td>○ not set up</td><td><button onclick="document.getElementById('adopt').classList.remove('hide')">Adopt</button></td></tr>
+    </table>
+    <div class="msg hide" id="adopt">Adopt adds the project card and the folders it lacks, at the top level. Nothing inside is moved or renamed. <button>Confirm adopt</button></div>
+  </div>
+</section>
+
+<!-- 4 NEW IDENTITY -->
+<section class="screen" id="s-identity">
+  <h2>4 New identity in Project-B</h2>
+  <p class="sub">Leonardo is already the primary here, so the next identity is a sub-identity.</p>
+  <div class="row">
+    <button id="i-f" class="on" onclick="ident('fresh')">Fresh from a template</button>
+    <button id="i-u" onclick="ident('used')">Used before</button>
+  </div>
+  <div class="card" id="p-fresh">
+    <div><strong>Template</strong></div>
+    <div class="row"><label><input type="radio" name="tpl" checked> Engineer — <span class="ok">T0 version 3 approved</span></label></div>
+    <div class="row"><label><input type="radio" name="tpl" disabled> Marketer — <span class="no">T0 not approved; cannot be used yet</span></label> <button onclick="show('t0')">Review its T0 (screen 5)</button></div>
+    <div><strong>Kind</strong></div>
+    <div class="row"><label><input type="radio" name="kind" checked onclick="kind('named')"> Named</label>
+      <label>Name <input type="text" id="iname" value="Raphael" aria-label="Identity name"></label></div>
+    <div class="row"><label><input type="radio" name="kind" onclick="kind('general')"> General — no personal name; shown by its role: "Engineer"</label></div>
+    <div><strong>Memory</strong> <span class="note">Every identity gets its own memory for this project.</span></div>
+    <div class="row"><label><input type="radio" name="mem" checked> On this machine</label>
+      <label><input type="radio" name="mem"> At an address <input type="text" placeholder="host:port" aria-label="Memory address"></label></div>
+    <div class="row"><button onclick="created()">Create identity</button></div>
+    <div class="msg hide ok" id="i-done"></div>
+  </div>
+  <div class="card hide" id="p-used">
+    <div class="row"><label>Identity <select aria-label="Identity"><option>Michelangelo</option></select></label></div>
+    <div class="row"><label>Copy him from <select aria-label="Project to copy from"><option>Project-A — 12 T1 rules, 31 T2 rules</option></select></label></div>
+    <p class="note">Copies his profile as it is in Project-A today. From then on the rules in the two projects go separate ways. His memory is the same in both.</p>
+    <div class="row"><button onclick="document.getElementById('u-done').classList.remove('hide')">Copy into Project-B</button></div>
+    <div class="msg hide ok" id="u-done">Michelangelo added to Project-B as a sub-identity, copied from Project-A.</div>
+  </div>
+  <div class="q">
+    <h3>Question: a general identity, as I read your answer</h3>
+    <p class="note">It has no personal name and is shown by its role. It has its own memory for this project. It stays in this project: "Used before" offers only named identities.</p>
+    <div class="opts">
+      <button data-choice="general-reading-right">Right</button>
+      <button data-choice="general-also-reusable">A general identity should also be reusable in other projects</button>
+      <button data-choice="general-other">Something else (I'll say in the terminal)</button>
+    </div>
+  </div>
+</section>
+
+<!-- 5 APPROVE T0 -->
+<section class="screen" id="s-t0">
+  <h2>5 Approve T0</h2>
+  <p class="sub">T0 changed in the template repository. Nothing uses the new text until you approve it here.</p>
+  <div class="card">
+    <div><strong>Template: Engineer</strong> — version 3 (approved) → version 4 (waiting for you)</div>
+    <pre class="diff"><div>  1  Be honest. Label inference as inference.</div><div class="rm">− 2  Never delete files without asking.                    [removed]</div><div class="ad">+ 2  Never delete or overwrite files without asking.       [added]</div><div>  3  Say "I don't know" when you don't.</div></pre>
+    <p class="note">Built on this template: Leonardo (Project-B), Michelangelo (Project-A, Project-B).</p>
+    <div class="row"><span id="elev">○ not elevated</span>
+      <button onclick="approve()">Approve version 4</button><button>Keep version 3</button></div>
+    <div class="msg hide" id="pass">Your passphrase is asked here, as for Submit today. <button onclick="approved()">(pretend it was typed)</button></div>
+    <div class="msg hide" id="appr"><span class="ok">Version 4 approved, 2026-12-19 14:02.</span><br>It binds conversations that start from now on. 2 conversations in progress keep version 3 until they are started again.</div>
+  </div>
+</section>
+
+<!-- 6 FILES -->
+<section class="screen" id="s-files">
+  <h2>6 Upload / Download — Project-B</h2>
+  <p class="sub">Over the connection Pantheon already has to the machine. Only inside this project.</p>
+  <div class="card">
+    <div class="row"><strong>Folder:</strong>
+      <button class="on">Artifacts</button><button>Project_Files</button><button>Handoff_docs</button><button>Skills</button><button disabled>Identity (not here)</button></div>
+    <table>
+      <tr><th>File</th><th>Size</th><th>Changed</th><th></th></tr>
+      <tr><td>report.pdf</td><td>240 KB</td><td>today 13:10</td><td><button>Download</button></td></tr>
+      <tr><td>diagram.png</td><td>88 KB</td><td>yesterday</td><td><button>Download</button></td></tr>
+    </table>
+    <div class="row"><button onclick="document.getElementById('up').classList.remove('hide')">Upload a file…</button></div>
+    <div class="msg hide" id="up"><span class="warn">report.pdf is already in Artifacts.</span> <button>Replace</button><button>Keep both</button><button>Cancel</button></div>
+    <p class="note">Asks before replacing a file. A size limit applies (to be set). Every transfer is logged.</p>
+  </div>
+</section>
+
+</main>
+<script>
+  function show(id) {
+    document.querySelectorAll('section.screen').forEach(function (s) { s.classList.toggle('show', s.id === 's-' + id); });
+    document.querySelectorAll('nav.tabs button').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.screen === id ? 'true' : 'false'); });
+    window.scrollTo(0, 0);
+  }
+  document.querySelectorAll('nav.tabs button').forEach(function (b) { b.addEventListener('click', function () { show(b.dataset.screen); }); });
+  function on(a, b) { document.getElementById(a).classList.add('on'); document.getElementById(b).classList.remove('on'); }
+  function pick(el, t) {
+    document.querySelectorAll('.sess').forEach(function (s) { s.classList.remove('on'); });
+    el.classList.add('on'); document.getElementById('title').textContent = t;
+  }
+  function toggleSide() {
+    var s = document.getElementById('side'); s.classList.toggle('closed');
+    document.getElementById('sidebtn').textContent = s.classList.contains('closed') ? '»' : '«';
+  }
+  function tabs(k) {
+    document.getElementById('bar-machines').classList.toggle('hide', k !== 'machines');
+    document.getElementById('bar-sessions').classList.toggle('hide', k !== 'sessions');
+    if (k === 'machines') on('c-tabs-m', 'c-tabs-s'); else on('c-tabs-s', 'c-tabs-m');
+  }
+  function input(k) {
+    document.getElementById('inline-input').classList.toggle('hide', k !== 'line');
+    document.getElementById('box-input').classList.toggle('hide', k !== 'box');
+    if (k === 'line') on('c-in-t', 'c-in-b'); else on('c-in-b', 'c-in-t');
+  }
+  function dlg(k) {
+    ['new', 'ex', 'old'].forEach(function (x) {
+      document.getElementById('p-' + x).classList.toggle('hide', x !== k);
+      document.getElementById('d-' + x).classList.toggle('on', x === k);
+    });
+  }
+  function step(n) { [1, 2, 3].forEach(function (i) { document.getElementById('n' + i).classList.toggle('hide', i !== n); }); }
+  function ident(k) {
+    document.getElementById('p-fresh').classList.toggle('hide', k !== 'fresh');
+    document.getElementById('p-used').classList.toggle('hide', k !== 'used');
+    if (k === 'fresh') on('i-f', 'i-u'); else on('i-u', 'i-f');
+  }
+  var existing = ['Project-A', 'Project-B', 'Game_shelf'];
+  function norm(s) { return s.toLowerCase().replace(/[\s_-]+/g, ''); }
+  function pcheck() {
+    var v = document.getElementById('pname').value, m = document.getElementById('pmsg'), t = document.getElementById('ptree'), b = document.getElementById('pcreate');
+    document.getElementById('pdone').classList.add('hide');
+    var clean = v.trim().replace(/\s+/g, '_');
+    var hit = existing.filter(function (e) { return norm(e) === norm(v); })[0];
+    if (!v.trim()) { m.textContent = '○ Type a name.'; t.textContent = ''; b.disabled = true; return; }
+    if (!/^[A-Za-z0-9_ -]+$/.test(v)) { m.textContent = '✕ Use letters, digits, _ and - only.'; t.textContent = ''; b.disabled = true; return; }
+    if (hit) { m.textContent = '! A project named ' + hit + ' exists. Nothing is created. Open it from "Existing" instead.'; t.textContent = ''; b.disabled = true; return; }
+    m.textContent = '✓ The name is free. It is stored as ' + clean + '. This will be created:'; b.disabled = false;
+    t.textContent = 'AI_Users/karl/Claude/' + clean + '/\n  Project.md\n  Identity/\n  Project_Files/\n  Artifacts/\n  Handoff_docs/\n  Skills/';
+  }
+  function pcreated() {
+    var d = document.getElementById('pdone'); d.classList.remove('hide');
+    d.textContent = '✓ Created. Next: add an identity (screen 4).';
+  }
+  function approve() { document.getElementById('pass').classList.remove('hide'); }
+  function approved() {
+    document.getElementById('pass').classList.add('hide'); document.getElementById('appr').classList.remove('hide');
+    document.getElementById('elev').textContent = '✓ elevated until 14:17';
+  }
+  var termEl = document.getElementById('term');
+  function latest() { termEl.scrollTop = termEl.scrollHeight; pos(); }
+  function pos() {
+    var away = Math.round((termEl.scrollHeight - termEl.clientHeight - termEl.scrollTop) / 19.5);
+    document.getElementById('pos').textContent = away <= 0 ? '[=] at the latest line' : '[↑] ' + away + ' lines above the latest';
+    document.getElementById('latest').classList.toggle('on', away > 0);
+  }
+  function sendBox() {
+    var b = document.getElementById('boxtext'); if (!b.value.trim()) return;
+    termEl.textContent += '\n> ' + b.value + '\n● (the session answers here)\n'; b.value = ''; latest();
+  }
+  function kind(k) { document.getElementById('iname').disabled = (k === 'general'); document.getElementById('i-done').classList.add('hide'); }
+  function created() {
+    var d = document.getElementById('i-done'), general = document.getElementById('iname').disabled;
+    d.textContent = (general ? 'Engineer (general)' : document.getElementById('iname').value) + ' created in Project-B as a sub-identity, with its own memory for this project. Leonardo stays primary.';
+    d.classList.remove('hide');
+  }
+  pcheck(); latest();
+</script>
+</body>
+</html>
