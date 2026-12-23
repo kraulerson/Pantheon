@@ -184,3 +184,66 @@ chat-side plan (H2), for Claude Code sessions on dev machines over SSH and tmux.
 - **Process:** each slice runs the Build Loop (tests first, RED verified, implement, security audit, docs), with UAT
   after every second slice. The mockup Karl reviewed is kept as
   `docs/design/2026-12-20-identity-screens-mockup.html`.
+
+## Follow-up 2026-12-22 (slice 1 built)
+
+The decision above is unchanged. Slice 1 — projects in the layout: list, create, adopt, `Projects.md`, a session
+started in a project folder — is built as Feature 17 from the plan
+`docs/superpowers/plans/2026-12-22-identity-slice-1-projects.md` (roadmap of all eight slices:
+`docs/superpowers/plans/2026-12-22-identities-roadmap.md`). Karl approved the plan as written (X1, 2026-12-22) and
+changed none of its nine builder calls, so they stand; he can still correct one, notably where `AI_Users` sits on
+Linux-Dev, which is set at the deploy. Interface: `docs/api and interfaces/console-projects.md`. Audit:
+`docs/security-audits/identity-slice-1-projects-security-audit.md`.
+
+**The plan's calls, as built:**
+
+1. **P1 — where the root is written.** `profiles.<user>.machines.<machine>.aiUsersRoot` in the console settings file,
+   an absolute path; Pantheon does not guess a home folder. The old `machines.<machine>.projectsRoot` stays until the
+   migration ends (it also places the shell drawer). `<aiUsersRoot>/Claude` must not equal, contain or lie inside the
+   same machine's old root, so no folder is in both lists.
+2. **P2 — one profile.** The settings file must hold exactly one profile in this version.
+3. **P3 — reach of the name check.** A new name is compared, ignoring capitals, spaces, `_` and `-`, with the picked
+   machine's new-layout folders, its old-root folders and Pantheon's records for it. Other machines are not checked.
+4. **P4 — record first.** The project's record is written `pending` before the script runs, and a creation that could
+   not be confirmed heals at the next listing.
+5. **P5 — the first commit.** Made as `Pantheon <pantheon@localhost>` with signing off for that one commit; the
+   account's hooks still run; a commit they stop leaves the project created and the page says so.
+6. **P6 — Adopt is careful.** It never replaces a `Project.md`, never runs `git init`, never commits, and refuses a
+   symbolic link.
+7. **P7 — the directory file.** `Projects.md` is rendered on the server, also lists the folders not yet moved from
+   the old root, and is cut at 48 KiB.
+8. **P8 — moved to slice 3.** Telling a project's repository to ignore `Identity/` waits until identity folders exist.
+9. **P9 — creating does not start.** A new project appears in the list and is started from there. The old
+   "Create project" under the old root still makes the folder and starts a session.
+
+**Where the build departs from the plan's text, or adds to it** (each was a ruling by the builder; Karl corrects any):
+
+1. **A root that is not there yet lists as empty** (the plan: exit 2). Otherwise the first Create on a fresh machine
+   could never run, because Create refuses when it cannot list. Exit 2 is kept for something that is not a folder
+   where the root should be. Cost: a mistyped root or a disk that is not mounted reads as "no projects".
+2. **A `pending` record older than five minutes whose folder shows no card of its own is removed** at a listing, so
+   a creation that never completed does not hold its name for ever.
+3. **A link is never worked through** — not a project folder, a layout folder, a card, the temporary file or
+   `Projects.md` itself — and the card is written under `set -C`, so the shell never replaces a file.
+4. **git's environment is cleared before the first commit** (`GIT_DIR` and its relatives, and the author and
+   committer variables), so the repository is made inside the project folder and the commit is Pantheon's.
+5. **The repository is made before the card is written** (review R1-5), so a creation that stops half-way leaves a
+   folder without a card, which the list shows as "not set up" and Adopt completes.
+6. **`Projects.md` takes a ready project's row from Pantheon's record, not from its card** (review R1-3): a session
+   in a project can rewrite the card. The identity columns therefore read "none yet" and "none" until slice 3 stores
+   identities in the record. The one text a card contributes is a purpose line of at most 160 characters.
+7. **A `Projects.md` that Pantheon did not write is never replaced** (review R1-4); the page and the log say that the
+   directory file is blocked. An empty file of that name is replaced.
+8. **Adopt on a folder Pantheon already has a `ready` record for writes the card again for that record** (review
+   R1-1): same Project ID, same creation time. That is how a project whose card or folder went missing comes back.
+9. **A record is never removed because a listing was empty.** A project whose folder was removed or renamed outside
+   Pantheon keeps its name; freeing the name for a new project needs the record removed, which is not a page action
+   yet (a "forget this project" action is proposed to Karl for the backlog; it is not in PRODUCT_MANIFESTO §6).
+10. **The dialog's keyboard** starts on the dialog and goes once to the form the machine can use (review R1-7); the
+    plan kept it in the old form.
+11. **Not in this slice, as the plan says:** the New / Existing shape of the dialog, the refusal of a start when a
+    card's head disagrees with the record (slices 3 and 4), the identity lines of the card beyond "none yet", the
+    `Identity/` exclude line (P8), the migration of existing projects.
+
+**Not verified by this slice:** the four commands over real SSH against the dev machines and GNU userland on
+Linux-Dev (the deploy's live check); the dialog in a browser.

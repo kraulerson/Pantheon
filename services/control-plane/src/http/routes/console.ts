@@ -19,6 +19,9 @@
  *                                         200 { closed }; 400 / 404 / 409 labelled (no step-up)  Cache-Control: no-store
  *   GET  /console/api/machines/:name/projects  → the projects root's folders (F2 Task 8; `console-sessions.ts`)
  *   POST /console/api/machines/:name/sessions  → New Session / New Project (step-up; `console-sessions.ts`)
+ *   GET  /console/api/machines/:name/ai-projects        → the projects of the AI_Users layout (`console-projects.ts`)
+ *   POST /console/api/machines/:name/ai-projects        → create a project there (step-up; `console-projects.ts`)
+ *   POST /console/api/machines/:name/ai-projects/adopt  → adopt a folder that is there (step-up; `console-projects.ts`)
  *
  * Passphrase step-up (F2 Task 3; spec R4, the first D6 consumer): the window `requireElevated` consults before any
  * route types into a session. Only an accepted cookie session can open it (a bearer-only caller is
@@ -81,6 +84,7 @@ import { maskSubmitText } from "../../console/masking.js";
 import { STDERR_LOGGER, type ConsolePoller, type MachineHealth, type PollerLogger } from "../../console/poller.js";
 import { parseProbeOutput } from "../../console/probe.js";
 import { buildPaneTailCommand, PROBE_MAX_OUTPUT_BYTES, ProbeError } from "../../console/probe-command.js";
+import type { DirectoryRefresher } from "../../console/project-directory.js";
 import type { ConsoleSettingsResult, ProjectSettings } from "../../console/settings.js";
 import type { ConsoleCardRow, ConsoleSessionRow, SqliteConsoleStore, SubmitLogFields, SubmitLogOutcome } from "../../console/store.js";
 import { IDEMPOTENCY_KEY_RE, validateSubmitText, type SubmitOutcome } from "../../console/submit.js";
@@ -93,6 +97,7 @@ import type { SessionStore } from "../auth/session.js";
 import { cookieSessionId, requireElevated, sessionIdHash, type StepUpWindow } from "../auth/step-up.js";
 import { requestBase } from "../base-path.js";
 import { renderConsolePage } from "../console-page.js";
+import { registerConsoleProjectRoutes } from "./console-projects.js";
 import { MACHINE_NAME_RE, registerConsoleSessionRoutes, type ConsoleRouteShared } from "./console-sessions.js";
 import type { HarnessRoutesDeps } from "./harness.js";
 
@@ -183,10 +188,16 @@ export interface ConsoleRoutesDeps {
   readonly operatorPassword?: string;
   /** Structured logger for the step-up audit lines (default: one JSON line per entry on stderr). */
   readonly log?: PollerLogger;
+  /**
+   * The refresher of each machine's generated `Projects.md` (identity slice 1): ONE per process, so a refresh asked
+   * for while one runs for that machine joins it. Create and Adopt call it after their result row; sign-in calls it
+   * for every machine of the profile.
+   */
+  readonly directory: DirectoryRefresher;
 }
 
 /** What `server.ts` supplies through `AppOptions.console`; `app.ts` adds the registry, `loginEnabled`, `sessions` and `operatorPassword`. */
-export type ConsoleWiring = Pick<ConsoleRoutesDeps, "store" | "poller" | "settings" | "exec" | "mask" | "stepUp" | "log">;
+export type ConsoleWiring = Pick<ConsoleRoutesDeps, "store" | "poller" | "settings" | "exec" | "mask" | "stepUp" | "log" | "directory">;
 
 /**
  * Ruling T11-15 (IV-2, F-7): the console's POST routes (step-up, Submit, Dismiss, New Session, close-project) take JSON only —
@@ -890,4 +901,5 @@ export function registerConsoleRoutes(app: FastifyInstance, deps: ConsoleRoutesD
   // ---- New-session flow (F2 Task 8): the projects root's folders and New Session / New Project, behind the same
   // step-up window and logger. ----
   registerConsoleSessionRoutes(app, deps, { stepUpAuth, logEvent, jsonOnly });
+  registerConsoleProjectRoutes(app, deps, { stepUpAuth, logEvent, jsonOnly });
 }

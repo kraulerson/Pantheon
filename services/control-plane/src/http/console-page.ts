@@ -228,6 +228,9 @@ main.cards { padding: var(--console-pad); display: grid; gap: var(--console-gap)
 .modal .modal-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .modal .project-list { display: grid; gap: 6px; }
 .modal .project-row { text-align: left; background: transparent; }
+.modal h3 { margin: 4px 0 0; font-size: .95em; }
+.modal .project-row-static { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: .85em; padding: 3px 10px; border: 1px solid var(--console-border); border-radius: 6px; }
+.modal pre.tree { margin: 0; font-size: .85em; color: var(--console-text2); overflow-x: auto; }
 .claude-panels { display: flex; flex-direction: column; flex: 1; min-height: 60vh; padding: var(--console-pad); }
 .claude-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 6px; }
 .term-status { margin: 0; font-family: var(--font-mono); font-size: .8em; color: var(--console-text2); }
@@ -284,6 +287,11 @@ ${TERMINAL_OPEN_JS}
   var OPTION_ID_RE = /^[A-Za-z0-9._-]{1,8}$/;
   var TMUX_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
   var PROJECT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/; // mirrors the server's rule for the HINT only; the server decides
+  // Identity slice 1: a NEW project in AI_Users takes a narrower name (no space, no dot) — again for the hint only.
+  var NEW_AI_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+  var AI_LAYOUT_LINES = ['Project.md', 'Identity/', 'Project_Files/', 'Artifacts/', 'Handoff_docs/', 'Skills/'];
+  // Two names are the same project name when this key is equal: capitals, spaces, _ and - do not tell them apart.
+  function nameKey(s) { return String(s).toLowerCase().replace(/[ _-]/g, ''); }
   var DRAWER_DEFAULT_H = 241, DRAWER_MIN_H = 96, DRAWER_STEP = 16;
   var SUBMIT_400 = {
     empty: 'nothing to send',
@@ -1154,7 +1162,7 @@ ${TERMINAL_OPEN_JS}
       var f = Array.prototype.filter.call(dlg.querySelectorAll(FOCUSABLE), function (x) { return !x.hidden; });
       if (!f.length) { e.preventDefault(); return; }
       var first = f[0], last = f[f.length - 1], a = doc.activeElement;
-      if (e.shiftKey && (a === first || !dlg.contains(a))) { e.preventDefault(); last.focus(); }
+      if (e.shiftKey && (a === first || a === dlg || !dlg.contains(a))) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && (a === last || !dlg.contains(a))) { e.preventDefault(); first.focus(); }
     });
     modals.push(m);
@@ -1310,6 +1318,8 @@ ${TERMINAL_OPEN_JS}
   function syncGates() {
     Array.prototype.forEach.call(doc.querySelectorAll('[data-card]'), function (art) { syncReply(art, art.getAttribute('data-card')); });
     Array.prototype.forEach.call(doc.querySelectorAll('[data-new-session], [data-new-project], [data-project-row]'), function (b) { b.disabled = stepUp.unavailable; });
+    // The AI_Users controls of an open New session dialog have more to weigh (a request under way, the name check).
+    if (stepUp.sessionModal && typeof stepUp.sessionModal.gate === 'function') stepUp.sessionModal.gate();
   }
   // CC1: a status line says its state in a glyph + words AND in data-state (the theme colours it); the glyph leads the text.
   function stateOf(text) { var g = String(text).charAt(0); return g === '✓' ? 'ok' : g === '⚠' ? 'warn' : g === '✕' ? 'error' : 'info'; }
@@ -1745,11 +1755,206 @@ ${TERMINAL_OPEN_JS}
       }, function () { status.textContent = "✕ can't reach the harness — nothing was confirmed"; });
     }, function (kind) { status.textContent = stepUpWords(kind); });
   }
+  // ---- projects in the AI_Users layout (identity slice 1): what a Create or an Adopt answered, in one line ----
+  // done() runs only when something was made or adopted. Every text is first-party or the server's own first-party
+  // message; a name the machine reported goes in as text.
+  function projectOutcome(kind, status, res, done) {
+    var b = res.body && typeof res.body === 'object' ? res.body : {}, st = res.status;
+    if (st === 200 && (b.outcome === 'project_created' || b.outcome === 'project_created_uncommitted' || b.outcome === 'project_adopted')) {
+      var name = str(b.name, 64);
+      status.textContent = (b.outcome === 'project_created' ? '✓ Created ' + name + '. Start Claude in it from the list above.'
+        : b.outcome === 'project_created_uncommitted' ? '⚠ Created ' + name + ' — the first commit was not made; commit Project.md yourself.'
+        : '✓ Adopted ' + name + '.') + (b.directory === 'written' ? ''
+        : b.directory === 'blocked' ? ' The directory file was not updated: a Projects.md that Pantheon did not write is in its place.'
+        : ' The directory file was not updated.');
+      done();
+      return;
+    }
+    // An outcome that could not be confirmed may have happened — ⚠, never ✕.
+    if (st === 200) { status.textContent = (b.outcome === 'unconfirmed' ? '⚠ ' : '✕ ') + (str(b.message, 300) || 'nothing was confirmed'); return; }
+    if (st === 409 && b.error === 'name_taken') {
+      var ex = b.existing && typeof b.existing === 'object' ? b.existing : {};
+      // Held by a record alone: there may be no folder to open, so the list is not where to look.
+      status.textContent = ex.place === 'record'
+        ? '! Pantheon already has a record of a project named ' + str(ex.name, 64) + ' on this machine. Nothing was ' + (kind === 'create' ? 'created' : 'adopted') + '. If its folder is not in the list, the record has to be removed first (see the user guide).'
+        : '! A project named ' + str(ex.name, 64) + ' exists. Nothing was created.';
+      return;
+    }
+    if (st === 400 && kind === 'create') { status.textContent = b.error === 'refused_name' ? '✕ Use letters, digits, _ and - only.' : '⚠ the request was malformed — nothing was created'; return; }
+    if (st === 400) {
+      status.textContent = b.error === 'refused_root' ? '⚠ that folder is not directly inside the AI_Users projects folder — nothing was adopted'
+        : b.error === 'refused_name' ? "⚠ that folder's name is not allowed — nothing was adopted"
+        : '⚠ the request was malformed — nothing was adopted';
+      return;
+    }
+    if (st === 409 && (b.error === 'no_profile' || b.error === 'no_ai_users_root')) { status.textContent = '⚠ no AI_Users root configured for this machine'; return; }
+    if (st === 409 || st === 502) { status.textContent = '✕ ' + (typeof b.message === 'string' && b.message ? str(b.message, 300) : 'the machine is not connectable'); return; }
+    if (st === 403 && b.error === 'step_up_cookie_only') { status.textContent = stepUpWords('cookie_only'); return; }
+    if (st === 403 && b.error === 'step_up_required') { status.textContent = '⚠ step-up expired — confirm again, then try again'; return; }
+    if (st === 401 || st === 403) { status.textContent = '✕ signed out — reload to sign in'; return; }
+    if (st === 503) { markUnavailable(); status.textContent = stepUpWords('unavailable'); return; }
+    status.textContent = '✕ the harness answered HTTP ' + st;
+  }
   function openSessionDialog(machine) {
     if (stepUp.sessionModal) return; // one dialog at a time
     var m = openModal('data-session-dialog', 'New session on ' + str(machine, 60), function () { stepUp.sessionModal = null; });
     stepUp.sessionModal = m;
     var status = statusLine('data-session-status', 'status');
+    var machineUrl = BASE + '/console/api/machines/' + encodeURIComponent(machine);
+
+    // -- Projects in AI_Users: the list, then the New project form with its name check (identity slice 1) --
+    var ai = { base: null, names: [], oldNames: [] };
+    var busy = false;
+    var aiState = statusLine('data-ai-project-state', 'status');
+    var aiList = mk('div', 'project-list'); aiList.setAttribute('data-ai-project-list', '');
+    var aiDropped = statusLine('data-ai-project-dropped', 'status');
+    var aiForm = mk('form'); aiForm.setAttribute('novalidate', ''); aiForm.setAttribute('data-ai-new-project-form', '');
+    var aiLab = mk('label', null, 'Name');
+    var aiName = mk('input'); aiName.type = 'text'; aiName.setAttribute('data-ai-new-project-name', ''); aiName.setAttribute('maxlength', '80'); aiName.setAttribute('autocomplete', 'off'); aiName.disabled = true;
+    aiLab.appendChild(aiName);
+    var aiHint = mk('p', 'hint'); aiHint.setAttribute('data-ai-new-project-hint', ''); aiHint.setAttribute('role', 'status');
+    var aiTree = mk('pre', 'tree'); aiTree.setAttribute('data-ai-new-project-tree', ''); aiTree.hidden = true;
+    var aiActions = mk('div', 'modal-actions');
+    var aiCreate = mk('button', null, 'Create project'); aiCreate.type = 'submit'; aiCreate.setAttribute('data-ai-create-project', ''); aiCreate.setAttribute('data-ready', 'false'); aiCreate.disabled = true;
+    aiActions.appendChild(aiCreate);
+    var aiStatus = statusLine('data-ai-project-status', 'status');
+    aiForm.appendChild(aiLab); aiForm.appendChild(aiHint); aiForm.appendChild(aiTree); aiForm.appendChild(aiActions); aiForm.appendChild(aiStatus.node);
+    // One rule for every AI_Users control: off without step-up and while a request is under way; Create also needs a free name.
+    function gate() {
+      var off = stepUp.unavailable || busy;
+      Array.prototype.forEach.call(m.dlg.querySelectorAll('[data-ai-project-row], [data-ai-adopt], [data-ai-adopt-confirm]'), function (b) { b.disabled = off; });
+      // Cancel sends nothing, so it only waits for a request that is under way.
+      Array.prototype.forEach.call(m.dlg.querySelectorAll('[data-ai-adopt-cancel]'), function (b) { b.disabled = busy; });
+      aiCreate.disabled = off || aiCreate.getAttribute('data-ready') !== 'true';
+      // A machine without an old projects root: that form stays off, whatever the step-up state.
+      if (oldOff) { name.disabled = true; create.disabled = true; }
+    }
+    m.gate = gate;
+    // Where the keyboard goes once the AI_Users list has answered: the form this machine can use. Once only, and only
+    // while it is still on the dialog itself — never away from a control the operator moved it to.
+    var placed = false;
+    function place(field) {
+      if (placed) return;
+      placed = true;
+      if (doc.activeElement === m.dlg && !field.disabled) { try { field.focus(); } catch (e) {} }
+    }
+    // What is stored: the typed text trimmed, each run of spaces one underscore.
+    function cleanName() { return aiName.value.trim().replace(/ +/g, '_'); }
+    // The mockup's check, as a hint — the server decides. It compares the name's key with every name of both lists.
+    function checkName() {
+      var clean = cleanName(), free = false;
+      aiTree.hidden = true; clear(aiTree);
+      if (ai.base === null) aiHint.textContent = '';
+      else if (clean === '') aiHint.textContent = '○ Type a name.';
+      else if (!NEW_AI_NAME_RE.test(clean)) aiHint.textContent = '✕ Use letters, digits, _ and - only.';
+      else {
+        var key = nameKey(clean), hit = null;
+        ai.names.concat(ai.oldNames).forEach(function (n) { if (hit === null && nameKey(n) === key) hit = n; });
+        if (hit !== null) aiHint.textContent = '! A project named ' + str(hit, 64) + ' exists. Nothing is created. Open it from the list instead.';
+        else {
+          free = true;
+          aiHint.textContent = '✓ The name is free. It is stored as ' + clean + '. This will be created:';
+          aiTree.appendChild(tx([ai.base + '/' + clean + '/'].concat(AI_LAYOUT_LINES.map(function (l) { return '  ' + l; })).join('\\n')));
+          aiTree.hidden = false;
+        }
+      }
+      aiCreate.setAttribute('data-ready', free ? 'true' : 'false');
+      gate();
+    }
+    // One Create or Adopt: step-up, the request, the outcome line. onDone when something was made; onEnd(made) always.
+    function runProject(url, body, kind, onDone, onEnd) {
+      var made = false;
+      busy = true; gate();
+      aiStatus.textContent = kind === 'create' ? '… creating' : '… adopting';
+      function end() { busy = false; gate(); onEnd(made); }
+      ensureElevated(function () {
+        postWithStepUp(url, body).then(function (res) {
+          if (res.declined) aiStatus.textContent = stepUpWords(res.declined);
+          else projectOutcome(kind, aiStatus, res, function () { made = true; onDone(); });
+          end();
+        }, function () { aiStatus.textContent = "✕ can't reach the harness — nothing was confirmed"; end(); });
+      }, function (why) { aiStatus.textContent = stepUpWords(why); end(); });
+    }
+    // Adopt asks first, in the row: what will be added, then Confirm adopt / Cancel. Nothing is sent before Confirm.
+    function askAdopt(row, pr, adoptBtn) {
+      var missing = Array.isArray(pr.missing) ? pr.missing.filter(function (x) { return typeof x === 'string'; }).map(function (x) { return str(x, 40); }) : [];
+      var ask = mk('span', 'hint'); ask.setAttribute('data-ai-adopt-ask', '');
+      ask.textContent = 'Add ' + (missing.length ? missing.join(', ') : 'what is missing') + ' to ' + str(pr.name, 64) + '? Nothing inside is moved or renamed, and nothing is committed.';
+      var yes = mk('button', null, 'Confirm adopt'); yes.type = 'button'; yes.setAttribute('data-ai-adopt-confirm', '');
+      var no = mk('button', null, 'Cancel'); no.type = 'button'; no.setAttribute('data-ai-adopt-cancel', '');
+      function unask() { [ask, yes, no].forEach(function (n) { if (n.parentNode) n.parentNode.removeChild(n); }); }
+      function restore() { unask(); if (!adoptBtn.parentNode) row.appendChild(adoptBtn); gate(); }
+      no.addEventListener('click', function () { restore(); try { adoptBtn.focus(); } catch (e) {} });
+      // Adopted: the row offers nothing more until the new list replaces it. Not adopted: Adopt is back, to try again.
+      yes.addEventListener('click', function () {
+        runProject(machineUrl + '/ai-projects/adopt', { path: pr.path }, 'adopt', loadAi, function (made) { if (made) unask(); else restore(); });
+      });
+      row.removeChild(adoptBtn);
+      row.appendChild(ask); row.appendChild(yes); row.appendChild(no);
+      try { yes.focus(); } catch (e) {}
+    }
+    // One row per folder: its name, then its state as a glyph and words. Everything the machine reported is text.
+    function aiRow(pr) {
+      var running = typeof pr.running === 'string' && pr.running ? pr.running : null;
+      var lab = mk('span'); lab.setAttribute('data-ai-project-label', '');
+      lab.appendChild(mk('strong', null, str(pr.name, 64)));
+      if (pr.state === 'not_set_up') {
+        var row = mk('div', 'project-row-static'); row.setAttribute('data-ai-project', pr.name);
+        lab.appendChild(tx(' — ◇ not set up'));
+        row.appendChild(lab);
+        var adopt = mk('button', null, 'Adopt'); adopt.type = 'button'; adopt.setAttribute('data-ai-adopt', pr.name);
+        adopt.addEventListener('click', function () { askAdopt(row, pr, adopt); });
+        row.appendChild(adopt);
+        return row;
+      }
+      var btn = mk('button', 'project-row'); btn.type = 'button';
+      btn.setAttribute('data-ai-project', pr.name); btn.setAttribute('data-ai-project-row', pr.name); btn.setAttribute('data-path', pr.path);
+      lab.appendChild(tx(pr.state !== 'ready' ? " — ⚠ its card does not match Pantheon's record" : running ? ' — ● running — open it' : ' — ○ start Claude here'));
+      btn.appendChild(lab);
+      btn.addEventListener('click', function () {
+        if (running === null) { createSession(machine, m, status, { folder: pr.path }); return; }
+        if (!projectOf(machine, running)) { status.textContent = '⚠ it is running as ' + str(running, 60) + ', which the poll has not shown yet — try again in a moment'; return; }
+        m.close();
+        openClaude(machine, running);
+      });
+      return btn;
+    }
+    function aiUnlisted(text) { ai.base = null; ai.names = []; clear(aiList); aiDropped.textContent = ''; aiName.disabled = true; aiState.textContent = text; checkName(); place(name); }
+    function loadAi() {
+      aiState.textContent = '… listing projects on ' + machine;
+      send('GET', machineUrl + '/ai-projects').then(function (r) {
+        var b = r.body && typeof r.body === 'object' ? r.body : {};
+        if (r.status === 200 && Array.isArray(b.projects) && typeof b.base === 'string') {
+          clear(aiList); ai.base = b.base; ai.names = [];
+          b.projects.forEach(function (pr) {
+            if (!pr || typeof pr.name !== 'string' || typeof pr.path !== 'string') return;
+            ai.names.push(pr.name);
+            aiList.appendChild(aiRow(pr));
+          });
+          aiState.textContent = ai.names.length ? '' : 'No projects in AI_Users yet — create one below.';
+          // Folders the server left out (a name outside its rules) are counted, never shown.
+          var left = typeof b.dropped === 'number' && b.dropped > 0 ? Math.floor(b.dropped) : 0;
+          aiDropped.textContent = left === 0 ? '' : '⚠ ' + left + (left === 1 ? ' folder in AI_Users is not shown — it has' : ' folders in AI_Users are not shown — each has') + ' a name outside what Pantheon lists.';
+          aiName.disabled = false;
+          checkName();
+          place(aiName);
+          return;
+        }
+        if (r.status === 409 && (b.error === 'no_profile' || b.error === 'no_ai_users_root')) { aiUnlisted('⚠ no AI_Users root configured for this machine'); return; }
+        if (r.status === 401 || r.status === 403) { aiUnlisted('✕ signed out — reload to sign in'); return; }
+        aiUnlisted('✕ ' + (typeof b.message === 'string' && b.message ? str(b.message, 300) : 'the harness answered HTTP ' + r.status));
+      }, function () { aiUnlisted("✕ can't reach the harness — nothing was listed"); });
+    }
+    aiName.addEventListener('input', checkName);
+    aiForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (busy || aiCreate.getAttribute('data-ready') !== 'true') { checkName(); return; }
+      runProject(machineUrl + '/ai-projects', { name: cleanName() }, 'create', function () { aiName.value = ''; loadAi(); }, checkName);
+    });
+
+    // -- Folders under the old projects root: today's list and form; off on a machine that has no such root --
+    var oldOff = false;
+    var oldState = statusLine('data-old-root-state', 'status');
     var list = mk('div', 'project-list'); list.setAttribute('data-project-list', '');
     var form = mk('form'); form.setAttribute('novalidate', '');
     var lab = mk('label', null, 'New project (a folder under the projects root)');
@@ -1769,15 +1974,23 @@ ${TERMINAL_OPEN_JS}
       if (name.value === '') { status.textContent = '⚠ enter a project name'; name.focus(); return; }
       createSession(machine, m, status, { newProject: name.value });
     });
-    m.dlg.appendChild(status.node); m.dlg.appendChild(list); m.dlg.appendChild(form);
+    m.dlg.appendChild(status.node);
+    m.dlg.appendChild(mk('h3', null, 'Projects in AI_Users')); m.dlg.appendChild(aiState.node); m.dlg.appendChild(aiList); m.dlg.appendChild(aiDropped.node);
+    m.dlg.appendChild(mk('h3', null, 'New project')); m.dlg.appendChild(aiForm);
+    m.dlg.appendChild(mk('h3', null, 'Folders under the old projects root (until they are moved)')); m.dlg.appendChild(oldState.node); m.dlg.appendChild(list); m.dlg.appendChild(form);
     status.textContent = '… listing folders on ' + machine;
-    name.focus();
-    send('GET', BASE + '/console/api/machines/' + encodeURIComponent(machine) + '/projects').then(function (r) {
+    // The keyboard starts on the dialog itself — no form has it before the lists say which one this machine can use
+    // (a name typed into the old form would be made under the old root) — and place() moves it from there.
+    m.dlg.setAttribute('tabindex', '-1');
+    try { m.dlg.focus(); } catch (e) {}
+    loadAi();
+    send('GET', machineUrl + '/projects').then(function (r) {
       var b = r.body && typeof r.body === 'object' ? r.body : {};
       if (r.status === 200 && Array.isArray(b.projects)) {
         status.textContent = b.projects.length ? 'Pick a folder to start Claude in, or create a project:' : 'No folders under the projects root yet — create a project:';
         b.projects.forEach(function (pr) {
           if (!pr || typeof pr.name !== 'string' || typeof pr.path !== 'string') return;
+          ai.oldNames.push(pr.name); // the New project name check looks at these folders too
           var running = typeof pr.running === 'string' && pr.running ? pr.running : null;
           var btn = mk('button', 'project-row'); btn.type = 'button';
           btn.setAttribute('data-project-row', pr.name); btn.setAttribute('data-path', pr.path);
@@ -1792,9 +2005,18 @@ ${TERMINAL_OPEN_JS}
           });
           list.appendChild(btn);
         });
+        checkName();
         return;
       }
-      if (r.status === 409 && b.error === 'no_projects_root') { status.textContent = '⚠ no projects root configured for this machine'; return; }
+      if (r.status === 409 && b.error === 'no_projects_root') {
+        // Not a fault: this machine has only the new layout. Said under the old heading, and that form is off.
+        status.textContent = '';
+        oldState.textContent = 'This machine has no old projects root — nothing to list here.';
+        // A control that is switched off must not keep the keyboard: it would leave the dialog's Tab cycle.
+        if (doc.activeElement === name || doc.activeElement === create) { try { m.dlg.focus(); } catch (e) {} }
+        oldOff = true; gate();
+        return;
+      }
       if (r.status === 401 || r.status === 403) { status.textContent = '✕ signed out — reload to sign in'; return; }
       status.textContent = '✕ ' + (typeof b.message === 'string' && b.message ? str(b.message, 300) : 'the harness answered HTTP ' + r.status);
     }, function () { status.textContent = "✕ can't reach the harness — nothing was listed"; });

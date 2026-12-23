@@ -8,8 +8,9 @@
 
 import { createHash } from "node:crypto";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import type { FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance } from "fastify";
 import { buildApp } from "../src/http/app.js";
+import { registerAuthRoutes } from "../src/http/auth/operator-auth.js";
 import { SqliteRegistry, seedDefaults } from "../src/registry/sqlite-repository.js";
 import { RegistryService } from "../src/registry/service.js";
 import { McpRegistrationService } from "../src/registry/mcp-registration.js";
@@ -181,5 +182,67 @@ describe("operator sign-in and sign-out are logged (BUGS #79)", () => {
     const all = JSON.stringify(lines);
     expect(all).not.toContain(tried);
     expect(all).not.toContain(PASSWORD);
+  });
+});
+
+describe("the sign-in hook (identity slice 1: the directory file is renewed at sign-in)", () => {
+  interface Line {
+    readonly level: "info" | "warn" | "error";
+    readonly obj: Record<string, unknown>;
+    readonly msg: string | undefined;
+  }
+  /** The auth routes alone, with a hook; the passphrase goes as JSON, so no form parser is needed here. */
+  function authApp(onSignIn: () => void): { readonly app: FastifyInstance; readonly lines: Line[] } {
+    const lines: Line[] = [];
+    const at =
+      (level: Line["level"]) =>
+      (a: object | string, msg?: string): void => {
+        lines.push(typeof a === "string" ? { level, obj: {}, msg: a } : { level, obj: a as Record<string, unknown>, msg });
+      };
+    const app = Fastify();
+    registerAuthRoutes(app, { operatorPassword: PASSWORD, sessions: new SessionStore(), onSignIn, log: { info: at("info"), warn: at("warn"), error: at("error") } });
+    return { app, lines };
+  }
+  const signIn = (app: FastifyInstance, password: unknown) => app.inject({ method: "POST", url: "/login", payload: { password } as never });
+
+  it("is called once for a sign-in, after the session exists, and the answer is the same redirect and cookie", async () => {
+    const onSignIn = vi.fn();
+    const { app } = authApp(onSignIn);
+    const res = await signIn(app, PASSWORD);
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toBe("/harness");
+    expect(res.cookies.find((c) => c.name === "pantheon_session")?.value).toMatch(/^[a-f0-9]{64}$/);
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    expect(onSignIn).toHaveBeenCalledWith();
+  });
+
+  it("is not called for a wrong or a missing passphrase", async () => {
+    const onSignIn = vi.fn();
+    const { app } = authApp(onSignIn);
+    expect((await signIn(app, "wrong")).statusCode).toBe(401);
+    expect((await signIn(app, undefined)).statusCode).toBe(401);
+    expect(onSignIn).not.toHaveBeenCalled();
+  });
+
+  it("a hook that throws changes nothing about the sign-in: the 302 and the cookie stand, and one warn line names the error's class only", async () => {
+    const { app, lines } = authApp(() => {
+      throw new TypeError("karl@192.168.1.192 secret detail");
+    });
+    const res = await signIn(app, PASSWORD);
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toBe("/harness");
+    expect(res.cookies.find((c) => c.name === "pantheon_session")).toBeDefined();
+    expect(lines.filter((l) => l.level === "warn")).toEqual([
+      { level: "warn", msg: "sign-in hook failed", obj: { event: "auth.sign_in_hook_failed", errName: "TypeError", correlationId: expect.stringMatching(/^req-/) as string } }
+    ]);
+    expect(JSON.stringify(lines)).not.toContain("secret detail");
+  });
+
+  it("without a hook a sign-in is what it was", async () => {
+    const lines: Line[] = [];
+    const app = Fastify();
+    registerAuthRoutes(app, { operatorPassword: PASSWORD, sessions: new SessionStore(), log: { info: () => undefined, warn: (a: object | string) => void lines.push({ level: "warn", obj: a as Record<string, unknown>, msg: undefined }), error: () => undefined } });
+    expect((await signIn(app, PASSWORD)).statusCode).toBe(302);
+    expect(lines).toEqual([]);
   });
 });

@@ -14,6 +14,12 @@
  * triage 46), whichever module shares the file — and the retention sweep never touches it.
  * Read-side validation: SQLite affinity is not a type constraint, so counts are coerced to numbers and
  * booleans/enums are re-checked on the way out.
+ *
+ * Identity slice 1 adds `console_project`: Pantheon's record of each project in the AI_Users layout, with its owner
+ * (design §6.2, §10). It is written `pending` before the machine is asked to make anything and turned `ready` once
+ * the machine confirmed (call P4); two unique indexes make "one name per owner, machine and AI system" and "one
+ * record per folder" facts of the database, so two requests racing for one name cannot both win. `owner` also
+ * arrives on `console_submit_log` (through `ensureColumn`), for the audit rows of project actions.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -116,13 +122,75 @@ interface CardDbRow {
   answered_at: string | null;
 }
 
+export type ProjectOrigin = "created" | "adopted";
+export type ProjectState = "pending" | "ready";
+
+/** Pantheon's record of one project in the AI_Users layout (identity slice 1; design §6.2). */
+export interface ConsoleProjectRow {
+  /** A lower-case UUID minted by Pantheon; the project card's head shows it. */
+  readonly projectId: string;
+  /** The profile's user (ruling G1: an owner on every record). */
+  readonly owner: string;
+  readonly machine: string;
+  /** The AI system folder the project lives in (`Claude`). */
+  readonly aiSystem: string;
+  readonly name: string;
+  /** The name's comparison key (`projectNameKey`): unique per owner, machine and AI system. */
+  readonly nameKey: string;
+  /** The project folder's absolute path on the machine: unique per machine. */
+  readonly path: string;
+  readonly origin: ProjectOrigin;
+  /** `pending` from before the machine is asked until it confirmed; then `ready`. */
+  readonly state: ProjectState;
+  readonly version: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+interface ProjectDbRow {
+  project_id: string;
+  owner: string;
+  machine: string;
+  ai_system: string;
+  name: string;
+  name_key: string;
+  path: string;
+  origin: string;
+  state: string;
+  version: unknown;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * A project could not be recorded because one of the two unique indexes refused it: the name key is taken for that
+ * owner, machine and AI system, or the folder already has a record. Fixed text — never the name or the path.
+ */
+export class ProjectNameTakenError extends Error {
+  constructor() {
+    super("a project with that name or path is already recorded");
+    this.name = "ProjectNameTakenError";
+  }
+}
+
 export type SubmitLogRowKind = "attempted" | "result";
 
 /**
- * A Submit's outcome (Task 6), a new session's or project's (Task 8) or a machine shell's (Task 7; ruling T11-12:
- * `opened_shell`, because tmux cannot tell a creation from a re-attach before `new-session -A` runs).
+ * A Submit's outcome (Task 6), a new session's or project's (Task 8), a machine shell's (Task 7; ruling T11-12:
+ * `opened_shell`, because tmux cannot tell a creation from a re-attach before `new-session -A` runs) or a project
+ * action's in the AI_Users layout (identity slice 1).
  */
-export type SubmitLogOutcome = SubmitOutcome | "created_session" | "created_project" | "opened_shell" | "refused_name" | "refused_root";
+export type SubmitLogOutcome =
+  | SubmitOutcome
+  | "created_session"
+  | "created_project"
+  | "opened_shell"
+  | "refused_name"
+  | "refused_root"
+  | "project_created"
+  | "project_created_uncommitted"
+  | "project_adopted"
+  | "refused_name_taken";
 
 /** One audit row (spec §7): an `attempted` row goes in before any dial, a `result` row after; neither is ever changed. */
 export interface SubmitLogRow {
@@ -148,6 +216,8 @@ export interface SubmitLogRow {
   readonly version: number;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** The profile's user the action was made for (identity slice 1); NULL on every row written before it and on rows that carry none. */
+  readonly owner: string | null;
 }
 
 /** The fields every audit row may carry; `SubmitLogInsert` adds the row kind (and a result's outcome). */
@@ -166,6 +236,7 @@ export interface SubmitLogFields {
   readonly cardId?: string;
   readonly textMasked?: string;
   readonly paneTailHash?: string;
+  readonly owner?: string;
 }
 
 /** An absent field is stored NULL. A `result` row carries its outcome; an `attempted` row cannot carry one. */
@@ -193,6 +264,7 @@ interface SubmitLogDbRow {
   version: unknown;
   created_at: string;
   updated_at: string;
+  owner: string | null;
 }
 
 // Ruling T4-1b, restated (triage 47, T11-14): maskSecrets grows text by at most 12/7 ≈ 1.714× — only url_credentials
@@ -280,6 +352,23 @@ CREATE TRIGGER IF NOT EXISTS console_submit_log_no_update BEFORE UPDATE ON conso
 BEGIN SELECT RAISE(ABORT, 'console_submit_log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS console_submit_log_no_delete BEFORE DELETE ON console_submit_log
 BEGIN SELECT RAISE(ABORT, 'console_submit_log is append-only'); END;
+
+CREATE TABLE IF NOT EXISTS console_project (
+  project_id TEXT PRIMARY KEY,
+  owner      TEXT NOT NULL,
+  machine    TEXT NOT NULL,
+  ai_system  TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  name_key   TEXT NOT NULL,
+  path       TEXT NOT NULL,
+  origin     TEXT NOT NULL CHECK (origin IN ('created','adopted')),
+  state      TEXT NOT NULL CHECK (state IN ('pending','ready')),
+  version    INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_console_project_name ON console_project (owner, machine, ai_system, name_key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_console_project_path ON console_project (machine, path);
 `;
 
 /**
@@ -299,7 +388,8 @@ const SESSION_IS_CLOSED = "(ended_at IS NOT NULL AND closed_at IS NOT NULL)";
 const CARD_COLUMNS =
   "id, session_id, turn_uuid, machine, project_key, kind, title, tldr_masked, byte_start, byte_end, tool_call_count, thinking_chars, needs_you, needs_kind, dismissed_at, purge_after, version, created_at, updated_at, asks_you, options_json, answered_at";
 const SUBMIT_LOG_COLUMNS =
-  "id, at, idempotency_key, row_kind, outcome, reason, machine, tmux_session, pane_id, claude_pid, session_id, proc_start, status_at_send, card_id, text_masked, pane_tail_hash, version, created_at, updated_at";
+  "id, at, idempotency_key, row_kind, outcome, reason, machine, tmux_session, pane_id, claude_pid, session_id, proc_start, status_at_send, card_id, text_masked, pane_tail_hash, version, created_at, updated_at, owner";
+const PROJECT_COLUMNS = "project_id, owner, machine, ai_system, name, name_key, path, origin, state, version, created_at, updated_at";
 const MAX_SESSIONS = 500;
 const DEFAULT_CARD_LIMIT = 200;
 const DEFAULT_SUBMIT_LOG_LIMIT = 20;
@@ -311,8 +401,13 @@ const NEEDS_KINDS: ReadonlySet<string> = new Set<NeedsKind>(["waiting", "menu_on
 const CARD_KINDS: ReadonlySet<string> = new Set<CardFace["kind"]>(["reply", "commit_approval", "menu"]);
 const SUBMIT_LOG_OUTCOMES: ReadonlySet<string> = new Set<SubmitLogOutcome>([
   "sent", "refused_target_changed", "refused_menu_visible", "failed", "unconfirmed",
-  "created_session", "created_project", "opened_shell", "refused_name", "refused_root"
+  "created_session", "created_project", "opened_shell", "refused_name", "refused_root",
+  "project_created", "project_created_uncommitted", "project_adopted", "refused_name_taken"
 ]);
+
+/** better-sqlite3's `SqliteError` for a unique INDEX that refused a row, by its code (a repeated primary key carries another code). */
+const isUniqueIndexClash = (err: unknown): boolean =>
+  typeof err === "object" && err !== null && (err as { readonly code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE";
 /** An option id: 1–8 chars, a letter or digit first, then letters, digits, `.`, `_` or `-` — an id, never option text. */
 const OPTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,7}$/;
 
@@ -362,6 +457,8 @@ export class SqliteConsoleStore {
     for (const c of CARD_F2_COLUMNS) this.ensureColumn("console_card", c.column, c.ddl);
     // The close-ended-project mark (design 2026-11-19): additive, like the F2 card columns.
     this.ensureColumn("console_session", "closed_at", "TEXT");
+    // The owner of a project action's audit row (identity slice 1): additive; adding a column is not a row change, so the append-only triggers do not fire.
+    this.ensureColumn("console_submit_log", "owner", "TEXT");
   }
 
   /**
@@ -449,6 +546,25 @@ export class SqliteConsoleStore {
       paneTailHash: r.pane_tail_hash,
       version: count(r.version),
       createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      owner: r.owner
+    };
+  }
+
+  private static toProject(r: ProjectDbRow): ConsoleProjectRow {
+    return {
+      projectId: r.project_id,
+      owner: r.owner,
+      machine: r.machine,
+      aiSystem: r.ai_system,
+      name: r.name,
+      nameKey: r.name_key,
+      path: r.path,
+      // Both vocabularies are the table's own CHECKs, so a stored value is one of them whichever module wrote the row.
+      origin: r.origin as ProjectOrigin,
+      state: r.state as ProjectState,
+      version: count(r.version),
+      createdAt: r.created_at,
       updatedAt: r.updated_at
     };
   }
@@ -506,6 +622,22 @@ export class SqliteConsoleStore {
       .prepare(`SELECT ${SESSION_COLUMNS} FROM console_session ${where} ORDER BY last_seen_at DESC, rowid DESC LIMIT ?`)
       .all(...args, MAX_SESSIONS) as SessionDbRow[];
     return rows.map((r) => SqliteConsoleStore.toSession(r));
+  }
+
+  /**
+   * The newest `last_seen_at` of the sessions seen in each folder of one machine, keyed by folder. Sessions whose
+   * tmux name starts with `exceptTmuxPrefix` (a machine's shell drawer) are left out. No row cap: `listSessions`
+   * shows the newest {@link MAX_SESSIONS}, and a project whose last session is older than those must not read as
+   * "never" in the directory file.
+   */
+  lastSessionByFolder(machine: string, exceptTmuxPrefix: string): Map<string, string> {
+    const rows = this.db
+      .prepare(
+        `SELECT cwd, MAX(last_seen_at) AS last FROM console_session
+         WHERE machine = ? AND substr(tmux_session, 1, length(?)) <> ? GROUP BY cwd`
+      )
+      .all(machine, exceptTmuxPrefix, exceptTmuxPrefix) as { cwd: string; last: string }[];
+    return new Map(rows.map((r) => [r.cwd, r.last]));
   }
 
   /** As {@link listSessions} for every machine, without the sessions whose project tab was closed. */
@@ -740,7 +872,7 @@ export class SqliteConsoleStore {
     this.db
       .prepare(
         `INSERT INTO console_submit_log (${SUBMIT_LOG_COLUMNS})
-         VALUES (@id, @at, @idempotency_key, @row_kind, @outcome, @reason, @machine, @tmux_session, @pane_id, @claude_pid, @session_id, @proc_start, @status_at_send, @card_id, @text_masked, @pane_tail_hash, 1, @at, @at)`
+         VALUES (@id, @at, @idempotency_key, @row_kind, @outcome, @reason, @machine, @tmux_session, @pane_id, @claude_pid, @session_id, @proc_start, @status_at_send, @card_id, @text_masked, @pane_tail_hash, 1, @at, @at, @owner)`
       )
       .run({
         id,
@@ -758,7 +890,8 @@ export class SqliteConsoleStore {
         status_at_send: row.statusAtSend ?? null,
         card_id: row.cardId ?? null,
         text_masked: row.textMasked ?? null,
-        pane_tail_hash: row.paneTailHash ?? null
+        pane_tail_hash: row.paneTailHash ?? null,
+        owner: row.owner ?? null
       });
     const stored = this.getSubmitLogRow(id);
     if (!stored) throw new Error("console submit log row vanished after insert");
@@ -785,5 +918,71 @@ export class SqliteConsoleStore {
   private getSubmitLogRow(id: string): SubmitLogRow | undefined {
     const row = this.db.prepare(`SELECT ${SUBMIT_LOG_COLUMNS} FROM console_submit_log WHERE id = ?`).get(id) as SubmitLogDbRow | undefined;
     return row ? SqliteConsoleStore.toSubmitLog(row) : undefined;
+  }
+
+  /**
+   * Records a project as `pending` (call P4: before the machine is asked to make anything). `created_at =
+   * updated_at = at`. Throws {@link ProjectNameTakenError}, writing nothing, when either unique index refuses the row —
+   * the name key is taken for that owner, machine and AI system, or the folder already has a record — so of two
+   * requests racing for one name exactly one gets a row. Any other database refusal (a repeated id, an origin outside
+   * the table's CHECK) comes through as the database's own error.
+   */
+  insertPendingProject(p: {
+    readonly projectId: string;
+    readonly owner: string;
+    readonly machine: string;
+    readonly aiSystem: string;
+    readonly name: string;
+    readonly nameKey: string;
+    readonly path: string;
+    readonly origin: ProjectOrigin;
+    readonly at: string;
+  }): ConsoleProjectRow {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO console_project (${PROJECT_COLUMNS})
+           VALUES (@project_id, @owner, @machine, @ai_system, @name, @name_key, @path, @origin, 'pending', 1, @at, @at)`
+        )
+        .run({
+          project_id: p.projectId,
+          owner: p.owner,
+          machine: p.machine,
+          ai_system: p.aiSystem,
+          name: p.name,
+          name_key: p.nameKey,
+          path: p.path,
+          origin: p.origin,
+          at: p.at
+        });
+    } catch (err) {
+      if (isUniqueIndexClash(err)) throw new ProjectNameTakenError();
+      throw err;
+    }
+    const row = this.db.prepare(`SELECT ${PROJECT_COLUMNS} FROM console_project WHERE project_id = ?`).get(p.projectId) as ProjectDbRow | undefined;
+    if (!row) throw new Error("console project row vanished after insert");
+    return SqliteConsoleStore.toProject(row);
+  }
+
+  /** The machine confirmed the project: `pending` → `ready`, `version` bumps. False, changing nothing, when there is no pending row with that id. */
+  markProjectReady(projectId: string, at: string): boolean {
+    return (
+      this.db
+        .prepare(`UPDATE console_project SET state = 'ready', version = version + 1, updated_at = ? WHERE project_id = ? AND state = 'pending'`)
+        .run(at, projectId).changes === 1
+    );
+  }
+
+  /** Removes a `pending` row (the machine reported that nothing was made). A `ready` row is never removed here: false. */
+  deletePendingProject(projectId: string): boolean {
+    return this.db.prepare(`DELETE FROM console_project WHERE project_id = ? AND state = 'pending'`).run(projectId).changes === 1;
+  }
+
+  /** One owner's projects on one machine, pending ones included, ordered by name key and then by name. */
+  listProjects(owner: string, machine: string): ConsoleProjectRow[] {
+    const rows = this.db
+      .prepare(`SELECT ${PROJECT_COLUMNS} FROM console_project WHERE owner = ? AND machine = ? ORDER BY name_key, name`)
+      .all(owner, machine) as ProjectDbRow[];
+    return rows.map((r) => SqliteConsoleStore.toProject(r));
   }
 }

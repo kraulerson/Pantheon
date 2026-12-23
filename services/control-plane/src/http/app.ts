@@ -392,11 +392,24 @@ export function buildApp(opts: AppOptions): FastifyInstance {
 
   // ---- #9 login/logout (public) ----
   if (loginEnabled && sessions) {
+    // Identity slice 1 (design §7.3): with the console wired, each sign-in starts a refresh of every machine's
+    // generated Projects.md. Started, not awaited; `refreshAll` does not reject by contract, and if a defect ever
+    // made it, that is one warn line here instead of an unhandled rejection.
+    const directory = opts.console?.directory;
     registerAuthRoutes(app, {
       operatorPassword: opts.operatorPassword as string,
       sessions,
       log,
-      ...(opts.secureCookies !== undefined ? { secureCookies: opts.secureCookies } : {})
+      ...(opts.secureCookies !== undefined ? { secureCookies: opts.secureCookies } : {}),
+      ...(directory !== undefined
+        ? {
+            onSignIn: (): void => {
+              void directory.refreshAll().catch((err: unknown) => {
+                writeLog(log, "warn", { event: "console.directory_refresh_all_failed", ...errorClass(err) }, "console directory: the refresh at sign-in failed");
+              });
+            }
+          }
+        : {})
     });
   }
 

@@ -531,8 +531,9 @@ the bar to change its height (the height is remembered).</p>
       (A1, 2026-10-20).</li>
   <li>Every time you open a machine shell the harness first writes an audit row, then connects.</li>
   <li>The drawer needs a window at least 900 px wide, and the machine needs a
-      <code>projectsRoot</code> in the settings file. Without one the drawer does not start, and
-      New session says <em>⚠ no projects root configured for this machine</em>.</li>
+      <code>projectsRoot</code> in the settings file. Without one the drawer does not start, and the
+      New session dialog says under its old-root heading <em>This machine has no old projects root —
+      nothing to list here.</em></li>
 </ul>
 
 <h4 id="console-claude">The Claude-session view</h4>
@@ -544,17 +545,100 @@ session</strong> button jumps straight to it. If the project has no tmux pane th
 says <em>no Claude session to attach to — it has no tmux pane (or is a machine shell)</em>.</p>
 
 <h4 id="console-new">New Session and New Project</h4>
-<p>On a machine's project row, <strong>+ New session</strong> opens a dialog that lists the folders in
-that machine's projects root. Click a folder marked <em>○ start Claude here</em> to start Claude in
-it, or one marked <em>● running — open it</em> to jump to the session already there. To make a new
-folder, type its name under <em>New project (a folder under the projects root)</em> and press
-<strong>Create project</strong> (letters, digits, space, <code>.</code> <code>_</code> <code>-</code>,
-64 characters at most). Both ask for the passphrase. A brand-new folder makes Claude ask whether you
-trust it. The page shows <em>The new session is asking you to trust the folder — answer it in the
-Claude session.</em> The console never answers that for you. Messages: <em>⚠ no projects root
-configured for this machine</em>, <em>⚠ that folder is outside the projects root — refused</em>,
-<em>⚠ that name is not allowed</em>, and <em>⚠ Could not confirm the start — check the machine's tmux
-sessions</em> (look before trying again).</p>
+<p>On a machine's project row, <strong>+ New session</strong> opens a dialog with three sections:
+<em>Projects in AI_Users</em>, <em>New project</em>, and <em>Folders under the old projects root (until
+they are moved)</em>. The first two are for projects in the new layout
+(<a href="#console-projects">next section</a>). The third is the list this dialog has always had: the
+folders in that machine's projects root. Click a folder marked <em>○ start Claude here</em> to start
+Claude in it, or one marked <em>● running — open it</em> to jump to the session already there. To make
+a new folder there, type its name under <em>New project (a folder under the projects root)</em> and
+press that section's <strong>Create project</strong> (letters, digits, space, <code>.</code>
+<code>_</code> <code>-</code>, 64 characters at most). Both ask for the passphrase. A brand-new folder
+makes Claude ask whether you trust it. The page shows <em>The new session is asking you to trust the
+folder — answer it in the Claude session.</em> The console never answers that for you. Messages:
+<em>⚠ that folder is outside the projects root — refused</em>, <em>⚠ that name is not allowed</em>, and
+<em>⚠ Could not confirm the start — check the machine's tmux sessions</em> (look before trying again).
+On a machine with no old projects root the third section says <em>This machine has no old projects
+root — nothing to list here.</em> and its form is switched off.</p>
+<p>When the dialog opens the keyboard is on the dialog itself. As soon as the list of AI_Users projects
+has arrived it moves to the new project's name field (on a machine without an AI_Users root: to the
+old form's field), unless you have already put it somewhere else.</p>
+
+<h4 id="console-projects">Projects in the AI_Users layout</h4>
+<p>A project in the new layout is a folder <code>AI_Users/</code><em>user</em><code>/Claude/</code><em>project</em>
+on a dev machine, with a fixed shape:</p>
+<pre><code>AI_Users/karl/
+  Projects.md              a list of your projects on this machine, written by Pantheon
+  Claude/
+    my_app/
+      Project.md           the project's card: a head Pantheon writes, then your own text
+      Identity/
+      Project_Files/
+      Artifacts/
+      Handoff_docs/
+      Skills/</code></pre>
+<p>Where <code>AI_Users/</code><em>user</em> sits on each machine is set in the console settings file
+(<code>profiles</code>, <a href="#console-settings">below</a>). Without that setting the section says
+<em>⚠ no AI_Users root configured for this machine</em>.</p>
+<p><strong>The list.</strong> <em>Projects in AI_Users</em> shows one row per folder, each with a symbol
+and words:</p>
+<table>
+  <tr><th>Row</th><th>What it means</th><th>What a click does</th></tr>
+  <tr><td><em>○ start Claude here</em></td><td>A project Pantheon has a record of.</td>
+      <td>Starts Claude in the folder (asks for the passphrase).</td></tr>
+  <tr><td><em>● running — open it</em></td><td>Claude is already running there.</td>
+      <td>Opens that session.</td></tr>
+  <tr><td><em>◇ not set up</em></td><td>A folder without a <code>Project.md</code>: one you made
+      yourself, or a project whose card went missing.</td><td>The <strong>Adopt</strong> button, see
+      below. The row itself does nothing.</td></tr>
+  <tr><td><em>⚠ its card does not match Pantheon's record</em></td>
+      <td>The folder has a <code>Project.md</code> that Pantheon did not write for it: your own file of
+      that name, a card whose head was changed, or a project folder that was renamed.</td>
+      <td>Starts Claude in the folder, as a ready row does.</td></tr>
+</table>
+<p>If a folder's name is outside what Pantheon lists (it must start with a letter or digit and use only
+letters, digits, space, <code>.</code> <code>_</code> <code>-</code>), the folder is not shown and a line
+under the list says how many were left out, for example <em>⚠ 2 folders in AI_Users are not shown —
+each has a name outside what Pantheon lists.</em></p>
+<p><strong>Create.</strong> Type a name under <em>New project</em>. The line under the field follows
+what you type: <em>○ Type a name.</em>, <em>✕ Use letters, digits, _ and - only.</em>, <em>! A project
+named ‹x› exists. Nothing is created. Open it from the list instead.</em>, or <em>✓ The name is free. It
+is stored as ‹name›. This will be created:</em> with the folder tree. Spaces become <code>_</code>. A
+name counts as taken when it reads like an existing one once capitals, spaces, <code>_</code> and
+<code>-</code> are ignored — in the new layout, among the projects Pantheon has a record of, and under
+the old projects root. <strong>Create project</strong> asks for the passphrase and then makes the
+folder, the five folders inside it, <code>Project.md</code>, a git repository and one first commit by
+<code>Pantheon &lt;pantheon@localhost&gt;</code>. It does not start a session: start Claude from the
+project's row.</p>
+<p><strong>Adopt.</strong> For a row that says <em>◇ not set up</em>, <strong>Adopt</strong> first asks
+in the row, naming what will be added, for example <em>Add Project.md, Identity, Skills to cloned-repo?
+Nothing inside is moved or renamed, and nothing is committed.</em> <strong>Confirm adopt</strong> asks
+for the passphrase and adds the card and the missing folders; <strong>Cancel</strong> sends nothing.
+Adopt never replaces an existing <code>Project.md</code>, runs no git command and refuses a folder that
+is a link. In a folder that is already a git repository the new <code>Project.md</code> is an untracked
+file until you commit it yourself.</p>
+<p><strong>The card.</strong> <code>Project.md</code> starts with a head that Pantheon writes (the
+project's name, its Project ID, the AI system, when it was created, its identities — <em>none yet</em>
+until identities are built) and ends that head with the line <code>&lt;!-- pantheon:end --&gt;</code>.
+Do not change the head. Everything under it is yours. The first line of your own text is shown as the
+project's purpose in <code>Projects.md</code> (160 characters at most).</p>
+<p><strong><code>Projects.md</code>.</strong> Pantheon writes this file into the AI_Users folder after
+every create and adopt and each time you sign in. It lists the projects that are set up (with the last
+session Pantheon saw and the purpose line), the folders that are not set up yet, and the folders still
+under the old projects root. Do not edit it: every change is overwritten. If a file named
+<code>Projects.md</code> that Pantheon did not write is already there, Pantheon leaves it alone and the
+page says <em>The directory file was not updated: a Projects.md that Pantheon did not write is in its
+place.</em></p>
+<p><strong>What Pantheon remembers.</strong> Pantheon keeps its own record of every project it created
+or adopted, and that record — not the folder — decides that a name is taken. If you remove or rename a
+project's folder on the machine, the record stays. To bring the project back, make the folder again
+under its old name and adopt it. Removing a record for good is not on the page yet.</p>
+<p>Messages after Create or Adopt: <em>✓ Created ‹name›. Start Claude in it from the list above.</em>,
+<em>⚠ Created ‹name› — the first commit was not made; commit Project.md yourself.</em>, <em>✓ Adopted
+‹name›.</em>, <em>! A project named ‹x› exists. Nothing was created.</em>, <em>! Pantheon already has a
+record of a project named ‹x› on this machine. …</em>, <em>✕ Create failed — ‹why›</em> (when the folder
+was made but not finished the message ends with <em>adopt it from the list</em>), and <em>⚠ Could not
+confirm — check the folder on the machine, then list again</em> (look before trying again).</p>
 
 <h4 id="console-never">What the Console never sends or stores</h4>
 <ul>
@@ -663,7 +747,17 @@ harness.</strong> Every field is optional; anything you leave out uses the defau
           lists it.</td>
       <td>an absolute path of at most 512 bytes, with no single quote, <code>#</code>, control character,
           lone surrogate, bidirectional control or <code>..</code> segment (a space or a double quote is allowed); no
-          default (without it the drawer and New session are off for that machine)</td></tr>
+          default (without it the drawer and the old-root list of New session are off for that machine)</td></tr>
+  <tr><td><code>profiles.</code><em>user</em></td>
+      <td>Exactly one entry: you. <em>user</em> is the name your AI_Users folder is kept under.</td>
+      <td>a lowercase letter, then lowercase letters, digits, <code>_</code> or <code>-</code>, 32 characters at
+          most; no default (without <code>profiles</code> the AI_Users sections are off)</td></tr>
+  <tr><td>&nbsp;&nbsp;<code>machines.</code><em>name</em><code>.aiUsersRoot</code></td>
+      <td>Where your AI_Users folder is on that machine. Projects live in its <code>Claude</code> folder and
+          <code>Projects.md</code> is written into it.</td>
+      <td>an absolute path of at most 400 bytes under the same rules as <code>projectsRoot</code>; its
+          <code>Claude</code> folder must not be, hold or lie inside that machine's <code>projectsRoot</code>;
+          no default</td></tr>
 </table>
 <p>The areas and skills are checked now but not shown yet — they drive the suggestions and cheat sheet
 of a later step. A project entry with a field this list does not have is refused (so a typo is
@@ -679,8 +773,12 @@ ignored until the step that uses them. An example:</p>
     "Dogfood":  { "hidden": true }
   },
   "allTabAreas": ["fleet-sessions", "general"],
-  "skills": { "handoff": ["general"], "change-card": ["general"] }
+  "skills": { "handoff": ["general"], "change-card": ["general"] },
+  "machines": { "Mac-Mini": { "projectsRoot": "/Users/karl/Documents/Claude Projects" } },
+  "profiles": { "karl": { "machines": { "Mac-Mini": { "aiUsersRoot": "/Users/karl/AI_Users/karl" } } } }
 }</code></pre>
+<p>The paths in the last two lines are examples. Pantheon does not guess where a home folder is: write
+each path out in full.</p>
 
 <h2 id="config">5. The Configuration page — every field</h2>
 
@@ -987,6 +1085,12 @@ restart the piece it belongs to.</p>
   <tr><td>Checking a machine is really itself</td>
       <td>The harness does not yet verify a machine's identity before connecting (bug #17).</td>
       <td>Bug fix, pending</td></tr>
+  <tr><td>Identities for terminal sessions</td>
+      <td>Projects in the AI_Users layout can be listed, created and adopted (slice 1, 2026-12-22). An
+          identity for a session, templates and their rules, the session list by identity, the input box
+          under the terminal, upload and download, removing a project's record from the page, and moving
+          the existing projects into the layout are not built.</td>
+      <td>Identity slices 2 to 8</td></tr>
 </table>
 
 <h2 id="trouble">10. When something goes wrong</h2>
@@ -1020,9 +1124,40 @@ restart the piece it belongs to.</p>
           Claude inside a named tmux session.</td></tr>
   <tr><td>The Console says <em>Could not confirm the send</em></td>
       <td>Open the Claude session view and look before sending again.</td></tr>
-  <tr><td>New session says <em>no projects root configured</em></td>
-      <td>Add <code>machines.</code><em>name</em><code>.projectsRoot</code> to the console settings file and
-          restart the harness.</td></tr>
+  <tr><td>New session says <em>This machine has no old projects root</em></td>
+      <td>Expected on a machine that only uses the AI_Users layout. To list folders of an old projects root
+          there, add <code>machines.</code><em>name</em><code>.projectsRoot</code> to the console settings
+          file and restart the harness.</td></tr>
+  <tr><td>New session says <em>no AI_Users root configured for this machine</em></td>
+      <td>Add <code>profiles.</code><em>user</em><code>.machines.</code><em>name</em><code>.aiUsersRoot</code>
+          to the console settings file and restart the harness
+          (<a href="#console-settings">the console settings file</a>).</td></tr>
+  <tr><td><em>Pantheon already has a record of a project named …</em></td>
+      <td>Pantheon created or adopted a project of that name on this machine, and its folder is being made
+          or is no longer where it was (removed or renamed on the machine). To use the project again, put
+          its folder back under that name, or make an empty folder of that name, and adopt it from the
+          list. To free the name for a new project the record has to be removed from Pantheon's database;
+          there is no button for that yet.</td></tr>
+  <tr><td>A project's row says <em>its card does not match Pantheon's record</em></td>
+      <td>The folder's <code>Project.md</code> is not the card Pantheon wrote for it. If you renamed the
+          folder, rename it back. If the head of the card was changed, or the file is your own, move that
+          file away; the row then says <em>not set up</em> and Adopt writes the card.</td></tr>
+  <tr><td>A project you set up now says <em>not set up</em></td>
+      <td>Its <code>Project.md</code> is missing from the folder — in a git repository it is untracked
+          until you commit it, so a branch switch or a clean-up can remove it. Adopt it again: Pantheon
+          writes the same card for the project it already knows.</td></tr>
+  <tr><td><em>Create failed — … adopt it from the list</em></td>
+      <td>The folder was made but the project was not finished (for example git could not make the
+          repository). It is listed as <em>not set up</em>; Adopt adds the card and the missing folders.
+          Adopt runs no git command, so if the repository was not made, make it yourself.</td></tr>
+  <tr><td><em>The directory file was not updated</em></td>
+      <td>With <em>a Projects.md that Pantheon did not write is in its place</em>: rename or remove that
+          file in the AI_Users folder. Without it: the machine could not be reached or the write failed;
+          the file is written again at the next create, adopt or sign-in.</td></tr>
+  <tr><td>A folder in <code>AI_Users/…/Claude</code> is not in the list</td>
+      <td>Its name is outside what Pantheon lists (start with a letter or digit; then letters, digits,
+          space, <code>.</code> <code>_</code> <code>-</code>; 64 characters at most), it starts with a dot, or
+          it is a link. Rename it.</td></tr>
 </table>
 
 <p>Known problems are tracked in <code>BUGS.md</code>, decisions in <code>APPROVAL_LOG.md</code>, and

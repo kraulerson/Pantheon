@@ -12,7 +12,12 @@
  *
  * The list needs the operator guard only (it reads); creation sits behind the passphrase step-up exactly as Submit
  * does. The projects root is the machine's `machines.<name>.projectsRoot` settings entry (Task 7): a machine without
- * one has no list and no new-session flow. The machine's listing is `trusted:false`: every path it reports goes
+ * one has no list and no New Project. Identity slice 1 adds a second place a session may start in: a `folder` that
+ * resolves to exactly `<aiUsersRoot>/Claude/<name>` of the profile (`PROJECT_NAME_RE`, the remote-directory rule, the
+ * mask) is started as a plain Claude session, with or without an old root on that machine; a machine with neither
+ * root answers 409 `no_projects_root`, and so does New Project on a machine without the old one.
+ *
+ * The machine's listing is `trusted:false`: every path it reports goes
  * through the ONE admissibility rule `admissiblePath` (session-command.ts, ruling T8-7 — strictly under the root,
  * no hidden segment, the remote-directory rule, a `PROJECT_NAME_RE` basename) and a path it refuses is counted into
  * `dropped` with the parser's own drops, so a crafted record can put nothing outside the root into `projects`.
@@ -61,11 +66,12 @@ import {
   tmuxNameForFolder,
   type ProjectEntry
 } from "../../console/session-command.js";
-import { projectsRootFor } from "../../console/settings.js";
+import { PROJECT_NAME_RE } from "../../console/session-command.js";
+import { AI_SYSTEM_FOLDER, aiUsersRootFor, projectsRootFor } from "../../console/settings.js";
 import type { SubmitLogFields, SubmitLogOutcome } from "../../console/store.js";
 import { remoteCommandFailure, SshConnectionError, type RemoteCommand, type RemoteCommandOptions, type RemoteCommandResult } from "../../devmachine/connection.js";
 import { resolveConnectableMachine, TerminalError, type ConnectableMachine } from "../../devmachine/terminal-gateway.js";
-import { listTmuxSessions, TMUX_SESSION_NAME_MAX, type RemoteExec } from "../../devmachine/tmux.js";
+import { listTmuxSessions, remoteDirProblem, TMUX_SESSION_NAME_MAX, type RemoteExec } from "../../devmachine/tmux.js";
 import { requireElevated, sessionIdHash } from "../auth/step-up.js";
 import type { SessionStore } from "../auth/session.js";
 import type { ConsoleRoutesDeps } from "./console.js";
@@ -133,8 +139,22 @@ type MachineResolution =
   | { readonly ok: true; readonly conn: ConnectableMachine; readonly root: string }
   | { readonly ok: false; readonly status: 400 | 409; readonly body: { readonly error: string; readonly message?: string } };
 
-/** The machine both routes dial, with its projects root: name shape, then the registry's fail-closed rule (TM-020), then the settings entry. */
-function machineWithRoot(name: string, deps: ConsoleRoutesDeps): MachineResolution {
+/** The roots a session's folder may lie under on one machine: the old projects root, the profile's `<aiUsersRoot>/Claude` (identity slice 1), or both. */
+interface StartRoots {
+  readonly root: string | undefined;
+  readonly aiBase: string | undefined;
+}
+
+type StartResolution =
+  | ({ readonly ok: true; readonly conn: ConnectableMachine } & StartRoots)
+  | { readonly ok: false; readonly status: 400 | 409; readonly body: { readonly error: string; readonly message?: string } };
+
+/**
+ * The machine a session is started on: name shape, then the registry's fail-closed rule (TM-020), then its roots. A
+ * machine with neither an old projects root nor an AI_Users root has nothing to start a session in: 409
+ * `no_projects_root`, as before the second root existed.
+ */
+function machineForStart(name: string, deps: ConsoleRoutesDeps): StartResolution {
   if (!MACHINE_NAME_RE.test(name)) return { ok: false, status: 400, body: { error: "unexpected machine name" } };
   let conn: ConnectableMachine;
   try {
@@ -142,9 +162,19 @@ function machineWithRoot(name: string, deps: ConsoleRoutesDeps): MachineResoluti
   } catch (err) {
     return { ok: false, status: 409, body: { error: "not_connectable", message: err instanceof TerminalError ? err.message : "machine is not connectable" } };
   }
-  const root = deps.settings.ok ? projectsRootFor(deps.settings.settings, conn.target.logicalName) : undefined;
-  if (root === undefined) return { ok: false, status: 409, body: { error: "no_projects_root" } };
-  return { ok: true, conn, root };
+  const settings = deps.settings.ok ? deps.settings.settings : undefined;
+  const root = settings !== undefined ? projectsRootFor(settings, conn.target.logicalName) : undefined;
+  const aiUsersRoot = settings !== undefined ? aiUsersRootFor(settings, conn.target.logicalName) : undefined;
+  if (root === undefined && aiUsersRoot === undefined) return { ok: false, status: 409, body: { error: "no_projects_root" } };
+  return { ok: true, conn, root, aiBase: aiUsersRoot !== undefined ? posix.join(aiUsersRoot, AI_SYSTEM_FOLDER) : undefined };
+}
+
+/** The machine the old list dials, with its projects root: the same checks, and the old root is required. */
+function machineWithRoot(name: string, deps: ConsoleRoutesDeps): MachineResolution {
+  const m = machineForStart(name, deps);
+  if (!m.ok) return m;
+  if (m.root === undefined) return { ok: false, status: 409, body: { error: "no_projects_root" } };
+  return { ok: true, conn: m.conn, root: m.root };
 }
 
 /** First-party wording for a dial that threw (the tmux lister's rule): never the exception's text. */
@@ -171,7 +201,7 @@ type Resolution =
  * has no slash, so the resolved path is exactly `<root>/<name>`), then the same rule for the byte bound. A path the
  * console mask would alter is `refused_name` too (ruling T11-8): the list never shows such a folder either.
  */
-function resolveTarget(root: string, request: SessionRequest, mask: (t: string) => string): Resolution {
+function resolveUnderOldRoot(root: string, request: SessionRequest, mask: (t: string) => string): Resolution {
   const mkdir = "newProject" in request;
   const value = "newProject" in request ? request.newProject : request.folder;
   const cwd = posix.resolve(posix.resolve(root), value);
@@ -186,6 +216,37 @@ function resolveTarget(root: string, request: SessionRequest, mask: (t: string) 
   }
   if (!admissiblePath(root, cwd) || mask(cwd) !== cwd) return { ok: false, outcome: "refused_name" };
   return { ok: true, cwd, mkdir };
+}
+
+/**
+ * A `folder` of the AI_Users layout (identity slice 1). Undefined when it does not resolve to exactly one level below
+ * `<aiUsersRoot>/Claude` — the base itself, a sibling, two levels down, a path elsewhere, a relative path. Otherwise
+ * the name must match `PROJECT_NAME_RE`, the path pass the remote-directory rule and the console mask leave it
+ * unchanged (`refused_name` if not): the rule the project list and Adopt apply, so what was listed can be started. The
+ * folder is started as it is; nothing is made, and what was typed is used for nothing but this resolution.
+ */
+function resolveUnderAiBase(aiBase: string, folder: string, mask: (t: string) => string): Resolution | undefined {
+  const segments = segmentsUnderRoot(aiBase, folder);
+  const name = segments !== undefined && segments.length === 1 ? segments[0] : undefined;
+  if (name === undefined) return undefined;
+  const cwd = `${aiBase}/${name}`;
+  return PROJECT_NAME_RE.test(name) && remoteDirProblem(cwd) === undefined && mask(cwd) === cwd ? { ok: true, cwd, mkdir: false } : { ok: false, outcome: "refused_name" };
+}
+
+/**
+ * The request's working directory under one of the machine's roots. What lies under the old projects root — and every
+ * New Project, which only the old root takes — is decided by the old root's rule alone; a `folder` that rule places
+ * outside the old root may still be a project of the new layout. Under neither: `refused_root`. The settings loader
+ * refuses roots that overlap, so a path is never under both.
+ */
+function resolveTarget(roots: StartRoots, request: SessionRequest, mask: (t: string) => string): Resolution {
+  const old = roots.root !== undefined ? resolveUnderOldRoot(roots.root, request, mask) : undefined;
+  if (old !== undefined && (old.ok || old.outcome !== "refused_root")) return old;
+  if ("folder" in request && roots.aiBase !== undefined) {
+    const inLayout = resolveUnderAiBase(roots.aiBase, request.folder, mask);
+    if (inLayout !== undefined) return inLayout;
+  }
+  return { ok: false, outcome: "refused_root" };
 }
 
 /**
@@ -315,12 +376,12 @@ export function registerConsoleSessionRoutes(app: FastifyInstance, deps: Console
    * tmux name and the reason pass the console mask before storage (ruling T11-6: a folder whose name is not
    * secret-shaped can still map to a tmux name that is); the answer keeps the real name, which the page opens.
    */
-  async function createOnce(conn: ConnectableMachine, root: string, request: SessionRequest, correlationId: string, operator: string): Promise<CreateAnswer> {
+  async function createOnce(conn: ConnectableMachine, roots: StartRoots, request: SessionRequest, correlationId: string, operator: string): Promise<CreateAnswer> {
     const machine = conn.target.logicalName;
     const who = { machine, correlationId, sessionIdHash: operator };
     // Ruling T8-2: one key per request, minted here — the body carries none and nothing replays.
     const fields: Omit<SubmitLogFields, "at"> = { idempotencyKey: randomUUID(), machine };
-    const resolved = resolveTarget(root, request, deps.mask);
+    const resolved = resolveTarget(roots, request, deps.mask);
     if (!resolved.ok) {
       try {
         deps.store.appendSubmitLog({ ...fields, at: now(), rowKind: "attempted" });
@@ -376,7 +437,7 @@ export function registerConsoleSessionRoutes(app: FastifyInstance, deps: Console
       reply.code(elevation.status);
       return { error: elevation.reason };
     }
-    const m = machineWithRoot(req.params.name, deps);
+    const m = machineForStart(req.params.name, deps);
     if (!m.ok) {
       reply.code(m.status);
       return m.body;
@@ -386,7 +447,13 @@ export function registerConsoleSessionRoutes(app: FastifyInstance, deps: Console
       reply.code(400);
       return { error: "bad_request" };
     }
-    const answer = await createOnce(m.conn, m.root, request, req.id, sessionIdHash(elevation.sessionId));
+    // New Project makes its folder under the old projects root: a machine that has only an AI_Users root has no place
+    // for it (a project of the new layout is made by the project routes). The machine's state, not a refusal: no audit row.
+    if ("newProject" in request && m.root === undefined) {
+      reply.code(409);
+      return { error: "no_projects_root" };
+    }
+    const answer = await createOnce(m.conn, { root: m.root, aiBase: m.aiBase }, request, req.id, sessionIdHash(elevation.sessionId));
     reply.code(answer.status);
     return answer.body;
   });

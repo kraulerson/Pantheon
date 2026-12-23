@@ -19,6 +19,64 @@ for handoff clarity. Categories are ordered by impact severity.
 
 ## [Unreleased]
 
+<!-- Identity slice 1 — projects in the AI_Users layout (Feature 17; Karl's ruling X1, 2026-12-22; builder calls P1 to P9) -->
+
+### Security
+- 2026-12-22 **Four new remote commands, all allow-listed (TM-020, TM-034).** The scan of `<aiUsersRoot>/Claude`, the
+  creation of a project, the adoption of a folder and the write of `Projects.md` are each minted by one builder in
+  `src/console/project-command.ts` behind `mintScript`: every value passes its allow-list before any command text
+  exists and is then single-quoted, and the card and the directory text travel only as canonical base64. Everything a
+  machine reports is `trusted:false`: a folder is listed only when its path is exactly `<base>/<its name>` and the
+  console mask leaves it unchanged, and a project is ready only when its card's Project ID is the ID of one of
+  Pantheon's own records for that folder. Create and Adopt sit behind the passphrase window and write an `attempted`
+  row before any dial and a `result` row after, each with the owner. A link is never followed, and a `Projects.md`
+  that Pantheon did not write is never replaced.
+- 2026-12-22 **One review, eleven findings fixed before the commit.** A fresh top-tier reviewer found no way to make a
+  script run a wrong command or leave the configured root, and five Important and nine Minor defects elsewhere. Fixed
+  test-first: a project whose card went missing can be adopted again for the same record; the quoting test can now
+  fail (every script is also run under a root with a space and shell characters); `Projects.md` takes a ready
+  project's row from Pantheon's record, not from a card a session can rewrite; a hand-written `Projects.md` is left
+  alone; a creation that stops at `git init` leaves a folder Adopt can finish. Audit and residuals:
+  `docs/security-audits/identity-slice-1-projects-security-audit.md`.
+
+### Data Model
+- 2026-12-22 **New table `console_project`; new nullable column `console_submit_log.owner`.** Both additive (ruling A):
+  `CREATE TABLE IF NOT EXISTS` and an `ALTER TABLE … ADD COLUMN` guarded by `PRAGMA table_info`, so an existing
+  database gains them at the next start and keeps its rows. `console_project` holds Pantheon's record of each project
+  (owner, machine, AI system, name, comparison key, path, origin `created` or `adopted`, state `pending` or `ready`),
+  unique on `(owner, machine, ai_system, name_key)` and on `(machine, path)`. The audit table takes four more
+  outcomes: `project_created`, `project_created_uncommitted`, `project_adopted`, `refused_name_taken`. **Rollback:**
+  an older build does not read the table or the column (its queries name their columns); nothing has to be removed.
+
+### Added
+- 2026-12-22 **Projects in the new layout: list, create, adopt (Feature 17).** With a `profiles` key in the console
+  settings file (`profiles.<user>.machines.<machine>.aiUsersRoot`), **+ New session** shows the projects in
+  `<aiUsersRoot>/Claude` on that machine. **Create project** makes the folder with `Project.md`, the folders
+  `Identity`, `Project_Files`, `Artifacts`, `Handoff_docs` and `Skills`, a git repository and one first commit by
+  `Pantheon <pantheon@localhost>`; the name uses letters, digits, `_` and `-` and is refused when it reads like an
+  existing project's (ignoring capitals, spaces, `_` and `-`) in the new layout, in Pantheon's records or under the
+  old root. A folder Pantheon did not make is listed as "not set up" and **Adopt**, after a confirmation, adds the
+  card and the missing folders without moving, renaming or committing anything. Creating does not start a session;
+  a project is started from its row.
+- 2026-12-22 **`Projects.md`, a generated directory of the user's projects on a machine,** written into the
+  `AI_Users` root after every create and adopt and at each sign-in: ready projects with their last session and a
+  one-line purpose, folders not set up yet, and folders not yet moved from the old root.
+- 2026-12-22 Routes `GET /console/api/machines/:name/ai-projects`, `POST /console/api/machines/:name/ai-projects` and
+  `POST /console/api/machines/:name/ai-projects/adopt` (`docs/api and interfaces/console-projects.md`).
+
+### Changed
+- 2026-12-22 **The New session dialog has three sections,** "Projects in AI_Users", "New project" and "Folders under
+  the old projects root (until they are moved)". The old list and its **Create project** work as before. The
+  keyboard no longer starts in the old form: it starts on the dialog and goes to the new project's name field once
+  that list is in (to the old form's field on a machine without an AI_Users root).
+- 2026-12-22 `POST /console/api/machines/:name/sessions` also admits a folder that is exactly
+  `<aiUsersRoot>/Claude/<name>`. A sign-in now also renews the directory files in the background.
+
+### Documentation
+- 2026-12-22 FEATURES.md (Feature 17); PROJECT_BIBLE §3, §4 (TM-030, TM-034), §5 (`console_project`, DM-7), §9 (C.9,
+  C.10); the user guide ("Projects in the AI_Users layout", the `profiles` key, troubleshooting); `deploy/README.md`
+  (deploy notes); ADR-0012 follow-up with the builder calls P1 to P9 and the review rulings.
+
 <!-- Identities, projects and profiles: design approved (Karl's rulings G1, H2, K1, L2, N1, S1 and Z1, 2026-12-19 to 2026-12-22) -->
 
 ### Documentation

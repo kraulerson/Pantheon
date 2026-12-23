@@ -44,6 +44,9 @@ import { DELIVER_SENTINEL } from "../src/console/deliver-command.js";
 import { maskSecrets, maskSubmitText } from "../src/console/masking.js";
 import { createConsolePoller, type ConsolePoller } from "../src/console/poller.js";
 import { buildPaneTailCommand, PROBE_MAX_OUTPUT_BYTES, PROBE_SENTINEL } from "../src/console/probe-command.js";
+import { parseProjectCardHead, renderProjectCard } from "../src/console/project-card.js";
+import { AI_PROJECT_SENTINEL, PROJECT_RESULT_SENTINEL } from "../src/console/project-command.js";
+import { createDirectoryRefresher } from "../src/console/project-directory.js";
 import { PROJECTS_SENTINEL, SESSION_SENTINEL } from "../src/console/session-command.js";
 import { consoleSettingsFrom, DEFAULT_CONSOLE_SETTINGS, type ConsoleSettingsResult } from "../src/console/settings.js";
 import { SqliteConsoleStore, type ConsoleCardRow, type ConsoleSessionRow, type SubmitLogInsert, type SubmitLogRow } from "../src/console/store.js";
@@ -153,6 +156,14 @@ interface FakeMachineOptions {
    * (default: the CDF render fixture), then `end`; or `stdout` verbatim, an exit code, or a rejection.
    */
   readonly pane?: { readonly text?: string; readonly stdout?: string; readonly code?: number; readonly reject?: Error };
+  /** What the AI_Users scan (identity slice 1) prints — a function is asked at every call — its exit code, or a rejection. */
+  readonly aiProjects?: { readonly stdout?: string | (() => string); readonly code?: number; readonly reject?: Error };
+  /** How the create-project script answers (default: a `created:committed` record), after `delayMs` when given. */
+  readonly aiCreate?: { readonly stdout?: string; readonly code?: number; readonly reject?: Error; readonly delayMs?: number };
+  /** How the adopt script answers (default: an `adopted:ok` record). */
+  readonly aiAdopt?: { readonly stdout?: string; readonly code?: number; readonly reject?: Error };
+  /** How the write-directory script answers (default: a `written:ok` record). */
+  readonly aiWrite?: { readonly stdout?: string; readonly code?: number; readonly reject?: Error };
 }
 
 /**
@@ -180,6 +191,26 @@ function fakeMachine(file: Buffer, over: FakeMachineOptions = {}): Exec & { read
     if (command.includes(PROJECTS_SENTINEL)) {
       const p = over.projects ?? {};
       return Promise.resolve<RemoteCommandResult>({ code: p.code ?? 0, stdout: p.stdout ?? "", stderr: p.code !== undefined ? "karl@192.168.1.192: boom" : "" });
+    }
+    if (command.includes(AI_PROJECT_SENTINEL)) {
+      // The AI_Users scan (identity slice 1): its record prefix names it.
+      const s = over.aiProjects ?? {};
+      if (s.reject !== undefined) return Promise.reject(s.reject);
+      const stdout = typeof s.stdout === "function" ? s.stdout() : (s.stdout ?? "");
+      return Promise.resolve<RemoteCommandResult>({ code: s.code ?? 0, stdout: `Last login: banner\n${stdout}`, stderr: s.code !== undefined ? "karl@192.168.1.192: boom" : "" });
+    }
+    if (command.includes(PROJECT_RESULT_SENTINEL)) {
+      // The three project scripts share one result prefix; each is told by what only it does.
+      const [o, fallback]: [{ readonly stdout?: string; readonly code?: number; readonly reject?: Error; readonly delayMs?: number }, string] = command.includes("git init")
+        ? [over.aiCreate ?? {}, "created:committed"]
+        : command.includes(".Projects.md.tmp")
+          ? [over.aiWrite ?? {}, "written:ok"]
+          : [over.aiAdopt ?? {}, "adopted:ok"];
+      const settle = (): Promise<RemoteCommandResult> =>
+        o.reject !== undefined
+          ? Promise.reject(o.reject)
+          : Promise.resolve({ code: o.code ?? 0, stdout: o.stdout ?? `Last login: banner\n${PROJECT_RESULT_SENTINEL}${fallback}\n`, stderr: o.code !== undefined ? "karl@192.168.1.192: boom" : "" });
+      return o.delayMs !== undefined ? new Promise<void>((resolve) => setTimeout(resolve, o.delayMs)).then(settle) : settle();
     }
     if (command.includes(SESSION_SENTINEL)) {
       const c = over.create ?? {};
@@ -216,9 +247,13 @@ interface Made {
   readonly exec: ReturnType<typeof fakeMachine>;
   /** The routes' structured logger (step-up and submit lines). */
   readonly log: Log;
+  /** The directory refresher's own logger (identity slice 1). */
+  readonly directoryLog: Log;
+  /** What a sign-in calls to renew the directory files: a spy that does nothing, unless the app was made with `signInRefresh: "real"`. */
+  readonly signInRefresh: Mock;
 }
 
-function makeApp(o: { login?: boolean; settings?: ConsoleSettingsResult; exec?: ReturnType<typeof fakeMachine> } = {}): Made {
+function makeApp(o: { login?: boolean; settings?: ConsoleSettingsResult; exec?: ReturnType<typeof fakeMachine>; signInRefresh?: "real" } = {}): Made {
   const repo = new SqliteRegistry(":memory:");
   seedDefaults(repo);
   const registry = new RegistryService(repo);
@@ -235,15 +270,23 @@ function makeApp(o: { login?: boolean; settings?: ConsoleSettingsResult; exec?: 
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
   });
   const log: Log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  // The directory refresher (identity slice 1), built once as server.ts builds it; its lines go to a logger of its own.
+  const directoryLog: Log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const refresher = createDirectoryRefresher({ registry, settings, exec, store, mask: maskSecrets, now: () => new Date().toISOString(), log: directoryLog });
+  // A sign-in starts `refreshAll` and nothing awaits it, so by default it is a spy here: every helper below logs in,
+  // and its dials would otherwise land in the fake machine's call list at a moment no test controls. `refresh` — the
+  // one Create and Adopt await — is always the real one. `signInRefresh: "real"` wires the real `refreshAll` too.
+  const signInRefresh = vi.fn(o.signInRefresh === "real" ? (): Promise<void> => refresher.refreshAll() : async (): Promise<void> => undefined);
+  const directory = { refresh: (machine: string) => refresher.refresh(machine), refreshAll: signInRefresh };
   const app = buildApp({
     adminToken: TOKEN,
     registry,
     mcp,
     keycards,
-    console: { store, poller, settings, exec, mask: maskSecrets, stepUp: new StepUpWindow(), log },
+    console: { store, poller, settings, exec, mask: maskSecrets, stepUp: new StepUpWindow(), log, directory },
     ...(o.login ? { operatorPassword: PASSWORD, sessions: new SessionStore() } : {})
   });
-  return { app, registry, store, poller, exec, log };
+  return { app, registry, store, poller, exec, log, directoryLog, signInRefresh };
 }
 
 function addMachine(registry: RegistryService, logicalName: string, over: { provisioned?: boolean; enabled?: boolean } = {}): void {
@@ -1396,11 +1439,13 @@ function createLines(log: Log): { readonly info: object[]; readonly warn: object
   return submitLines(log, "console.session_create");
 }
 
-/** Every occurrence of `value` in `text` sits inside a single-quoted token. */
+/**
+ * Every occurrence of `value` in `text` sits inside a single-quoted token: once each '…' run is taken out, the value
+ * is gone. (Counting quoted matches instead also passes a value that stands bare between two quoted tokens — review
+ * finding R1-2.)
+ */
 function occursOnlySingleQuoted(text: string, value: string): boolean {
-  const total = text.split(value).length - 1;
-  const quoted = (text.match(new RegExp(`'[^']*${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^']*'`, "g")) ?? []).length;
-  return total > 0 && total === quoted;
+  return text.includes(value) && !text.replace(/'[^']*'/g, "").includes(value);
 }
 
 interface MachineReady {
@@ -2404,5 +2449,812 @@ describe("POST /console/api/machines/:name/close-project", () => {
     expect(head.statusCode).toBe(404);
     expect(closedIn(made, "Mac-Mini")).toEqual([null]);
     expect(submitLines(made.log, "console.project_closed").info).toEqual([]);
+  });
+});
+
+// ---- Identity slice 1: projects in the AI_Users layout (list, create, adopt) ----
+
+const AI_ROOT = "/Users/karl/AI_Users/karl";
+const AI_BASE = `${AI_ROOT}/Claude`;
+const aiProjectsUrl = (machine: string): string => `/console/api/machines/${machine}/ai-projects`;
+const aiAdoptUrl = (machine: string): string => `/console/api/machines/${machine}/ai-projects/adopt`;
+/** The profile's AI_Users root for Mac-Mini, beside the old projects root unless `oldRoot` is false. */
+const aiSettings = (o: { readonly oldRoot?: boolean } = {}): ConsoleSettingsResult =>
+  consoleSettingsFrom(
+    JSON.stringify({
+      ...(o.oldRoot === false ? {} : { machines: { "Mac-Mini": { projectsRoot: ROOT } } }),
+      profiles: { karl: { machines: { "Mac-Mini": { aiUsersRoot: AI_ROOT } } } }
+    })
+  );
+const aiRecord = (path: string, flags: string, card: string): string =>
+  `${AI_PROJECT_SENTINEL}${Buffer.from(path, "utf8").toString("base64")}:${flags}:${card === "-" ? "-" : Buffer.from(card, "utf8").toString("base64")}\n`;
+const projectResult = (body: string): string => `Last login: banner\n${PROJECT_RESULT_SENTINEL}${body}\n`;
+const SCAN_BUDGET = { timeoutMs: 6000, maxOutputBytes: 2097152 };
+const PROJECT_BUDGET = { timeoutMs: 15000, maxOutputBytes: 65536 };
+const MSG_UNCONFIRMED_PROJECT = "Could not confirm — check the folder on the machine, then list again";
+type ProjectBody = { readonly outcome: string; readonly name: string; readonly path: string; readonly projectId: string | null; readonly message: string; readonly directory: string };
+type AiProject = { readonly name: string; readonly path: string; readonly state: string; readonly projectId: string | null; readonly missing: readonly string[]; readonly running: string | null };
+type AiList = { readonly user: string; readonly root: string; readonly base: string; readonly projects: readonly AiProject[]; readonly dropped: number };
+const isScan = (c: ExecCall): boolean => c.command.includes(AI_PROJECT_SENTINEL);
+const isOldList = (c: ExecCall): boolean => c.command.includes(PROJECTS_SENTINEL);
+const isCreate = (c: ExecCall): boolean => c.command.includes("git init");
+const isWrite = (c: ExecCall): boolean => c.command.includes(".Projects.md.tmp");
+const isAdopt = (c: ExecCall): boolean => c.command.includes(PROJECT_RESULT_SENTINEL) && !isCreate(c) && !isWrite(c);
+/** What kind of command each dial carried, in order. */
+const dials = (exec: ReturnType<typeof fakeMachine>): string[] =>
+  exec.calls.map((c) => (isScan(c) ? "scan" : isOldList(c) ? "old-list" : isCreate(c) ? "create" : isWrite(c) ? "write" : isAdopt(c) ? "adopt" : "other"));
+/** The card a create or adopt command carries, decoded from its one base64 payload. */
+const cardIn = (command: string): string => Buffer.from(/card\(\) \{ printf '%s' '([A-Za-z0-9+/=]+)'; \}/.exec(command)?.[1] ?? "", "base64").toString("utf8");
+const projectLines = (log: Log): { readonly info: object[]; readonly warn: object[]; readonly error: object[] } => submitLines(log, "console.project");
+
+interface AiReady {
+  readonly made: Made;
+  readonly cookie: string;
+  /** The `appendSubmitLog` spy (calls through): the inserts, in order. */
+  readonly append: ReturnType<typeof vi.spyOn<SqliteConsoleStore, "appendSubmitLog">>;
+  readonly list: (over?: { readonly machine?: string; readonly headers?: Record<string, string> }) => Promise<LightMyRequestResponse>;
+  readonly create: (payload: unknown, over?: { readonly machine?: string; readonly headers?: Record<string, string> }) => Promise<LightMyRequestResponse>;
+  readonly adopt: (payload: unknown, over?: { readonly machine?: string; readonly headers?: Record<string, string> }) => Promise<LightMyRequestResponse>;
+}
+
+/** Login on, Mac-Mini provisioned with an AI_Users root (and the old projects root), the operator logged in and elevated, the audit append spied. */
+async function aiReady(o: { exec?: ReturnType<typeof fakeMachine>; settings?: ConsoleSettingsResult } = {}): Promise<AiReady> {
+  const made = makeApp({ login: true, settings: o.settings ?? aiSettings(), ...(o.exec ? { exec: o.exec } : {}) });
+  app = made.app;
+  addMachine(made.registry, "Mac-Mini");
+  const cookie = await login(made.app);
+  await elevate(made.app, cookie);
+  const append = vi.spyOn(made.store, "appendSubmitLog");
+  const post =
+    (url: (machine: string) => string): AiReady["create"] =>
+    (payload, over = {}) =>
+      made.app.inject({ method: "POST", url: url(over.machine ?? "Mac-Mini"), headers: over.headers ?? { cookie }, payload: payload as never });
+  const list: AiReady["list"] = (over = {}) => made.app.inject({ method: "GET", url: aiProjectsUrl(over.machine ?? "Mac-Mini"), headers: over.headers ?? { cookie } });
+  return { made, cookie, append, list, create: post(aiProjectsUrl), adopt: post(aiAdoptUrl) };
+}
+
+/** The rows of one refused request: an `attempted` row and its refusal, both for karl on Mac-Mini, one key; nothing else. */
+function expectProjectRefusal(r: AiReady, outcome: "refused_name" | "refused_root" | "refused_name_taken", from = 0): void {
+  const rows = inserts(r.append).slice(from, from + 2);
+  expect(rows).toHaveLength(2);
+  const [attempted, result] = rows as [SubmitLogInsert, SubmitLogInsert];
+  expect(attempted).toMatchObject({ rowKind: "attempted", machine: "Mac-Mini", owner: "karl" });
+  expect(result).toMatchObject({ rowKind: "result", outcome, machine: "Mac-Mini", owner: "karl", idempotencyKey: attempted.idempotencyKey });
+  for (const row of [attempted, result]) {
+    expect(row.textMasked).toBeUndefined();
+    expect(row.tmuxSession).toBeUndefined();
+  }
+}
+
+describe("GET /console/api/machines/:name/ai-projects (identity slice 1)", () => {
+  it("is guarded (401) and has no HEAD; it reads, so it needs no step-up: the admin bearer and a cold cookie are both answered", async () => {
+    const r = await aiReady();
+    const anon = await r.list({ headers: {} });
+    expect(anon.statusCode).toBe(401);
+    expect(anon.json()).toEqual({ error: "unauthenticated" });
+    const head = await r.made.app.inject({ method: "HEAD", url: aiProjectsUrl("Mac-Mini"), headers: admin });
+    expect(head.statusCode).toBe(404);
+    expect(r.made.exec.calls).toEqual([]);
+    for (const headers of [admin, { cookie: await login(r.made.app) }]) {
+      const res = await r.list({ headers });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["cache-control"]).toBe("no-store");
+      expect(res.json()).toEqual({ user: "karl", root: AI_ROOT, base: AI_BASE, projects: [], dropped: 0 });
+    }
+    expect(dials(r.made.exec)).toEqual(["scan", "scan"]);
+    expect(r.made.exec.calls[0]).toMatchObject({ target: MAC_MINI, opts: SCAN_BUDGET });
+    expect(r.made.exec.calls[0]?.command).toContain(`find '${AI_BASE}' -mindepth 1 -maxdepth 1`);
+    expect(inserts(r.append)).toEqual([]);
+  });
+
+  it("answers each folder's state: ready, not set up, its card does not match — with what is missing and what runs there", async () => {
+    const id = randomUUID();
+    const card = renderProjectCard({ name: "Project-B", projectId: id, aiSystem: "Claude", createdAt: T0, primaryIdentity: null, subIdentities: [] });
+    const exec = fakeMachine(FILE, {
+      aiProjects: {
+        stdout:
+          aiRecord(`${AI_BASE}/Project-B`, "odddd-d", card) +
+          aiRecord(`${AI_BASE}/cloned-repo`, "------d", "-") +
+          aiRecord(`${AI_BASE}/notes`, "o------", "# My notes\n") +
+          aiRecord("/etc/Claude/elsewhere", "-------", "-")
+      }
+    });
+    const r = await aiReady({ exec });
+    r.made.store.insertPendingProject({ projectId: id, owner: "karl", machine: "Mac-Mini", aiSystem: "Claude", name: "Project-B", nameKey: "projectb", path: `${AI_BASE}/Project-B`, origin: "created", at: T0 });
+    r.made.store.markProjectReady(id, T0);
+    r.made.store.upsertSession(sessionRow({ cwd: `${AI_BASE}/Project-B`, projectKey: "Project-B" }), T0);
+    const res = await r.list();
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      user: "karl",
+      root: AI_ROOT,
+      base: AI_BASE,
+      projects: [
+        { name: "cloned-repo", path: `${AI_BASE}/cloned-repo`, state: "not_set_up", projectId: null, missing: ["Project.md", "Identity", "Project_Files", "Artifacts", "Handoff_docs", "Skills"], running: null },
+        { name: "notes", path: `${AI_BASE}/notes`, state: "card_mismatch", projectId: null, missing: ["Identity", "Project_Files", "Artifacts", "Handoff_docs", "Skills"], running: null },
+        { name: "Project-B", path: `${AI_BASE}/Project-B`, state: "ready", projectId: id, missing: ["Skills"], running: "Project-B" }
+      ],
+      dropped: 1
+    } satisfies AiList);
+  });
+
+  it("400 unexpected machine name; 409 not_connectable, no_profile and no_ai_users_root — nothing dialled", async () => {
+    const r = await aiReady();
+    addMachine(r.made.registry, "Parked", { enabled: false });
+    addMachine(r.made.registry, "Studio");
+    for (const name of ["a b", "-x", "x".repeat(65), "a'b"]) {
+      const res = await r.list({ machine: encodeURIComponent(name) });
+      expect(res.statusCode, name).toBe(400);
+      expect(res.json()).toEqual({ error: "unexpected machine name" });
+    }
+    const parked = await r.list({ machine: "Parked" });
+    expect(parked.statusCode).toBe(409);
+    expect(parked.json()).toEqual({ error: "not_connectable", message: "dev machine 'Parked' is disabled" });
+    const studio = await r.list({ machine: "Studio" });
+    expect(studio.statusCode).toBe(409);
+    expect(studio.json()).toEqual({ error: "no_ai_users_root" });
+    expect(r.made.exec.calls).toEqual([]);
+    await r.made.app.close();
+
+    const noProfile = await aiReady({ settings: rootSettings() });
+    const res = await noProfile.list();
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "no_profile" });
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(noProfile.made.exec.calls).toEqual([]);
+  });
+
+  it("502 unreachable and 502 list_failed, in first-party words", async () => {
+    const down = await aiReady({ exec: fakeMachine(FILE, { reject: true }) });
+    const unreachable = await down.list();
+    expect(unreachable.statusCode).toBe(502);
+    expect(unreachable.json()).toEqual({ error: "unreachable", message: "Mac-Mini unreachable — SSH connection failed" });
+    expectFirstParty(unreachable.body);
+    await down.made.app.close();
+
+    const notAFolder = await aiReady({ exec: fakeMachine(FILE, { aiProjects: { code: 2 } }) });
+    const failed = await notAFolder.list();
+    expect(failed.statusCode).toBe(502);
+    expect(failed.json()).toEqual({ error: "list_failed", message: "the AI_Users root on Mac-Mini is not a folder" });
+    expectFirstParty(failed.body);
+  });
+});
+
+describe("POST /console/api/machines/:name/ai-projects — create (identity slice 1)", () => {
+  const PATH_B = `${AI_BASE}/Project-B`;
+
+  it("is guarded (401), has no HEAD, is refused cross-site and same-site, takes JSON only, and needs the passphrase window", async () => {
+    const r = await aiReady();
+    const anon = await r.create({ name: "Project-B" }, { headers: {} });
+    expect(anon.statusCode).toBe(401);
+    for (const site of ["cross-site", "same-site"]) {
+      const res = await r.create({ name: "Project-B" }, { headers: { cookie: r.cookie, "sec-fetch-site": site } });
+      expect(res.statusCode, site).toBe(403);
+      expect(res.json()).toEqual({ error: "cross_origin_rejected" });
+    }
+    const form = await r.made.app.inject({ method: "POST", url: aiProjectsUrl("Mac-Mini"), headers: { cookie: r.cookie, "content-type": "application/x-www-form-urlencoded" }, payload: "name=Project-B" });
+    expect(form.statusCode).toBe(415);
+    const bearer = await r.create({ name: "Project-B" }, { headers: admin });
+    expect(bearer.statusCode).toBe(403);
+    expect(bearer.json()).toEqual({ error: "step_up_cookie_only" });
+    expect(bearer.headers["cache-control"]).toBe("no-store");
+    const cold = await r.create({ name: "Project-B" }, { headers: { cookie: await login(r.made.app) } });
+    expect(cold.statusCode).toBe(403);
+    expect(cold.json()).toEqual({ error: "step_up_required" });
+    expect(r.made.exec.calls).toEqual([]);
+    expect(inserts(r.append)).toEqual([]);
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+    expect(submitLines(r.made.log, "console.project_denied").warn).toEqual([
+      { event: "console.project_denied", action: "create", reason: "step_up_cookie_only", correlationId: expect.stringMatching(UUID_RE) as string },
+      { event: "console.project_denied", action: "create", reason: "step_up_required", correlationId: expect.stringMatching(UUID_RE) as string }
+    ]);
+    await r.made.app.close();
+
+    const noLogin = makeApp({ settings: aiSettings() });
+    ({ app } = noLogin);
+    addMachine(noLogin.registry, "Mac-Mini");
+    const res = await noLogin.app.inject({ method: "POST", url: aiProjectsUrl("Mac-Mini"), headers: admin, payload: { name: "Project-B" } });
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toEqual({ error: "step_up_unavailable" });
+  });
+
+  it("creates: attempted row, name check against both lists, pending record, the script once, ready record, result row, directory refresh — and answers with the project", async () => {
+    const r = await aiReady();
+    const res = await r.create({ name: "Project-B" });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const body = res.json() as ProjectBody;
+    expect(body).toEqual({ outcome: "project_created", name: "Project-B", path: PATH_B, projectId: expect.stringMatching(UUID_RE) as string, message: "project created", directory: "written" });
+    // Before the creation: the scan and the old root's list. After it: the directory file is rebuilt from a fresh read.
+    expect(dials(r.made.exec)).toEqual(["scan", "old-list", "create", "scan", "old-list", "write"]);
+    const create = r.made.exec.calls[2] as ExecCall;
+    expect(create).toMatchObject({ target: MAC_MINI, opts: PROJECT_BUDGET });
+    expect(r.made.exec.calls[0]?.opts).toEqual(SCAN_BUDGET);
+    expect(r.made.exec.calls[1]?.opts).toEqual(LIST_BUDGET);
+    expect(occursOnlySingleQuoted(create.command, PATH_B)).toBe(true);
+    // The card travels only as base64, and it is the card of this project: its name, the answered id, no identity yet.
+    expect(create.command).not.toContain("pantheon:project");
+    const card = parseProjectCardHead(cardIn(create.command));
+    expect(card).toEqual({ name: "Project-B", projectId: body.projectId, aiSystem: "Claude", createdAt: expect.stringMatching(ISO_RE) as string, primaryIdentity: null, subIdentities: [] });
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([
+      expect.objectContaining({ projectId: body.projectId, owner: "karl", machine: "Mac-Mini", aiSystem: "Claude", name: "Project-B", nameKey: "projectb", path: PATH_B, origin: "created", state: "ready" })
+    ]);
+    const rows = inserts(r.append);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ rowKind: "attempted", machine: "Mac-Mini", owner: "karl" });
+    expect(rows[1]).toMatchObject({ rowKind: "result", outcome: "project_created", machine: "Mac-Mini", owner: "karl", idempotencyKey: rows[0]?.idempotencyKey });
+    expect(r.made.store.findSubmitResult(rows[0]?.idempotencyKey ?? "")).toMatchObject({ outcome: "project_created", owner: "karl", reason: null });
+    expect(projectLines(r.made.log).info).toEqual([
+      { event: "console.project", machine: "Mac-Mini", action: "create", outcome: "project_created", correlationId: expect.stringMatching(UUID_RE) as string, sessionIdHash: hashOf(r.cookie) }
+    ]);
+    // No log line holds the name or the path; every body is first-party text.
+    for (const logged of [everythingLogged(r.made.log), everythingLogged(r.made.directoryLog)]) {
+      expect(logged).not.toContain("Project-B");
+      expect(logged).not.toContain("AI_Users");
+    }
+    expectFirstParty(res.body);
+  });
+
+  it("a machine without an old projects root is asked for no old list", async () => {
+    const r = await aiReady({ settings: aiSettings({ oldRoot: false }) });
+    const res = await r.create({ name: "Project-B" });
+    expect((res.json() as ProjectBody).outcome).toBe("project_created");
+    expect(dials(r.made.exec)).toEqual(["scan", "create", "scan", "write"]);
+  });
+
+  it("a name that matches a project still under the OLD root is refused: nothing is created and the existing project is named [Review Focus 1]", async () => {
+    const exec = fakeMachine(FILE, { projects: { stdout: projectRecord(`${ROOT}/Game_shelf`) } });
+    const r = await aiReady({ exec });
+    const res = await r.create({ name: "game-shelf" });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "name_taken", existing: { name: "Game_shelf", place: "old_root" } });
+    expect(dials(exec)).toEqual(["scan", "old-list"]);
+    expectProjectRefusal(r, "refused_name_taken");
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+    expect(projectLines(r.made.log).warn).toEqual([
+      { event: "console.project", machine: "Mac-Mini", action: "create", outcome: "refused_name_taken", correlationId: expect.stringMatching(UUID_RE) as string, sessionIdHash: hashOf(r.cookie) }
+    ]);
+    expect(everythingLogged(r.made.log)).not.toContain("Game_shelf");
+  });
+
+  it("a name that matches a folder of the new layout, set up or not, or a record alone, is refused as taken there", async () => {
+    const exec = fakeMachine(FILE, { aiProjects: { stdout: aiRecord(`${AI_BASE}/Game_shelf`, "-------", "-") } });
+    const r = await aiReady({ exec });
+    for (const name of ["game-shelf", "GAMESHELF", "Game_shelf"]) {
+      const res = await r.create({ name });
+      expect(res.statusCode, name).toBe(409);
+      expect(res.json()).toEqual({ error: "name_taken", existing: { name: "Game_shelf", place: "ai_users" } });
+    }
+    // A record whose folder is not on the machine (a creation still in flight) holds its name too.
+    r.made.store.insertPendingProject({ projectId: randomUUID(), owner: "karl", machine: "Mac-Mini", aiSystem: "Claude", name: "Atlas", nameKey: "atlas", path: `${AI_BASE}/Atlas`, origin: "created", at: new Date().toISOString() });
+    const res = await r.create({ name: "atlas" });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "name_taken", existing: { name: "Atlas", place: "record" } });
+    expect(exec.calls.some(isCreate)).toBe(false);
+  });
+
+  it("a name held only by a READY record whose folder is not in the list (removed or renamed by hand) is refused, and the answer says a record holds it [R1-1]", async () => {
+    const exec = fakeMachine(FILE);
+    const r = await aiReady({ exec });
+    const id = randomUUID();
+    r.made.store.insertPendingProject({ projectId: id, owner: "karl", machine: "Mac-Mini", aiSystem: "Claude", name: "Throwaway", nameKey: "throwaway", path: `${AI_BASE}/Throwaway`, origin: "created", at: T0 });
+    r.made.store.markProjectReady(id, T0);
+    expect(((await r.list()).json() as AiList).projects).toEqual([]);
+    for (const name of ["Throwaway", "throw-away"]) {
+      const res = await r.create({ name });
+      expect(res.statusCode, name).toBe(409);
+      expect(res.json()).toEqual({ error: "name_taken", existing: { name: "Throwaway", place: "record" } });
+    }
+    expect(exec.calls.some(isCreate)).toBe(false);
+    // The record is not removed by a listing or by a refused request: an unmounted disk lists as empty too.
+    expect(r.made.store.listProjects("karl", "Mac-Mini").map((p) => [p.projectId, p.state])).toEqual([[id, "ready"]]);
+  });
+
+  it("two requests for one name started together make one project: one create command, the other is told the name is taken [Review Focus 3]", async () => {
+    const exec = fakeMachine(FILE, { aiCreate: { delayMs: 20 } });
+    const r = await aiReady({ exec });
+    const [a, b] = await Promise.all([r.create({ name: "Project-B" }), r.create({ name: "project_b" })]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 409]);
+    const [won, lost] = a.statusCode === 200 ? [a, b] : [b, a];
+    const made = won.json() as ProjectBody;
+    expect(made.outcome).toBe("project_created");
+    expect(lost.json()).toEqual({ error: "name_taken", existing: { name: made.name, place: "record" } });
+    expect(exec.calls.filter(isCreate)).toHaveLength(1);
+    expect(r.made.store.listProjects("karl", "Mac-Mini").map((p) => [p.name, p.state])).toEqual([[made.name, "ready"]]);
+  });
+
+  it("a machine that drops out after the script was sent: could not confirm, the record stays pending, and the next listing shows the project ready without a second creation [Review Focus 4]", async () => {
+    const state = { scan: "" };
+    const exec = fakeMachine(FILE, {
+      aiProjects: { stdout: () => state.scan },
+      aiCreate: { reject: new SshConnectionError("remote command on Mac-Mini timed out after 15000 ms", "after_exec") }
+    });
+    const r = await aiReady({ exec });
+    const res = await r.create({ name: "Project-B" });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as ProjectBody;
+    expect(body).toMatchObject({ outcome: "unconfirmed", name: "Project-B", path: PATH_B, message: MSG_UNCONFIRMED_PROJECT });
+    expect(body.projectId).toMatch(UUID_RE);
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([expect.objectContaining({ projectId: body.projectId, state: "pending" })]);
+    expect(inserts(r.append)[1]).toMatchObject({ rowKind: "result", outcome: "unconfirmed", reason: "timeout", owner: "karl" });
+    expect(projectLines(r.made.log).warn).toEqual([expect.objectContaining({ action: "create", outcome: "unconfirmed", reason: "timeout", errName: "SshConnectionError" })]);
+    expectFirstParty(res.body);
+    // The folder was made after all: the next scan shows it with the card the script carried.
+    state.scan = aiRecord(PATH_B, "odddddd", cardIn(exec.calls.find(isCreate)?.command ?? ""));
+    const listed = (await r.list()).json() as AiList;
+    expect(listed.projects).toEqual([{ name: "Project-B", path: PATH_B, state: "ready", projectId: body.projectId, missing: [], running: null }]);
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([expect.objectContaining({ projectId: body.projectId, state: "ready" })]);
+    expect(exec.calls.filter(isCreate)).toHaveLength(1);
+  });
+
+  it("a script that sends no record could not be confirmed either: the record stays pending", async () => {
+    const r = await aiReady({ exec: fakeMachine(FILE, { aiCreate: { stdout: "Last login: banner\n" } }) });
+    const body = (await r.create({ name: "Project-B" })).json() as ProjectBody;
+    expect(body).toMatchObject({ outcome: "unconfirmed", message: MSG_UNCONFIRMED_PROJECT });
+    expect(inserts(r.append)[1]).toMatchObject({ outcome: "unconfirmed", reason: "no_record" });
+    expect(r.made.store.listProjects("karl", "Mac-Mini").map((p) => p.state)).toEqual(["pending"]);
+  });
+
+  it("a dial that fails before the script is sent made nothing: failed, the record is removed, the directory is not touched", async () => {
+    const exec = fakeMachine(FILE, { aiCreate: { reject: new SshConnectionError("SSH connection to Mac-Mini (karl@192.168.1.192) failed") } });
+    const r = await aiReady({ exec });
+    const res = await r.create({ name: "Project-B" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ outcome: "failed", name: "Project-B", path: PATH_B, projectId: null, message: "Create failed — Mac-Mini unreachable — SSH connection failed", directory: "skipped" });
+    expect(inserts(r.append)[1]).toMatchObject({ outcome: "failed", reason: "connect_failed" });
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+    expect(dials(exec)).toEqual(["scan", "old-list", "create"]);
+    expectFirstParty(res.body);
+  });
+
+  it.each([
+    ["git not found", "Create failed — git is not installed on the machine"],
+    ["root not writable", "Create failed — the AI_Users folder could not be made"],
+    ["folder exists", "Create failed — a folder with that name is already there"],
+    ["mkdir failed", "Create failed — the folder could not be made"],
+    ["subfolders failed", "Create failed — the project's folders could not be made — the folder was made but not finished; adopt it from the list"],
+    ["card not written", "Create failed — Project.md could not be written — the folder was made but not finished; adopt it from the list"],
+    ["git init failed", "Create failed — git init failed — the folder was made but not finished; adopt it from the list"]
+  ])("the script's %j is a failed creation with its own words, and its record is removed", async (detail, message) => {
+    const exec = fakeMachine(FILE, { aiCreate: { stdout: projectResult(`failed:${detail}`) } });
+    const r = await aiReady({ exec });
+    const res = await r.create({ name: "Project-B" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ outcome: "failed", name: "Project-B", path: PATH_B, projectId: null, message, directory: "written" });
+    expect(inserts(r.append)[1]).toMatchObject({ rowKind: "result", outcome: "failed", reason: detail, owner: "karl" });
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+    // No record of Pantheon's holds the name: while the machine shows no such folder, the same request is sent again.
+    await r.create({ name: "Project-B" });
+    expect(exec.calls.filter(isCreate)).toHaveLength(2);
+  });
+
+  it.each([["subfolders failed"], ["card not written"], ["git init failed"]])(
+    "after %j the folder is on the machine without a card: the list shows it as not set up and Adopt completes it, as the answer said [R1-5]",
+    async (detail) => {
+      // The machine as the create script leaves it: the folder, no Project.md (the repository is made before the card).
+      const state = { scan: "" };
+      const exec = fakeMachine(FILE, { aiProjects: { stdout: () => state.scan }, aiCreate: { stdout: projectResult(`failed:${detail}`) } });
+      const r = await aiReady({ exec });
+      expect(((await r.create({ name: "Project-B" })).json() as ProjectBody).message).toContain("adopt it from the list");
+      state.scan = aiRecord(PATH_B, "-ddddd-", "-");
+      expect(((await r.list()).json() as AiList).projects).toEqual([{ name: "Project-B", path: PATH_B, state: "not_set_up", projectId: null, missing: ["Project.md"], running: null }]);
+      const adopted = await r.adopt({ path: PATH_B });
+      expect(adopted.statusCode).toBe(200);
+      expect(adopted.json()).toMatchObject({ outcome: "project_adopted", name: "Project-B", path: PATH_B, message: "project adopted" });
+      expect(r.made.store.listProjects("karl", "Mac-Mini").map((p) => [p.name, p.state, p.origin])).toEqual([["Project-B", "ready", "adopted"]]);
+    }
+  );
+
+  it("a Projects.md that Pantheon did not write is in the way: the project is created and the answer says the directory file is blocked [R1-4]", async () => {
+    const r = await aiReady({ exec: fakeMachine(FILE, { aiWrite: { stdout: projectResult("failed:foreign file") } }) });
+    const res = await r.create({ name: "Project-B" });
+    expect(res.json()).toMatchObject({ outcome: "project_created", directory: "blocked" });
+    expect(submitLines(r.made.directoryLog, "console.directory_refresh").warn).toEqual([{ event: "console.directory_refresh", machine: "Mac-Mini", outcome: "blocked" }]);
+  });
+
+  it("a detail the script should never send is withheld: the machine's text reaches no body, no row and no log line", async () => {
+    const exec = fakeMachine(FILE, { aiCreate: { stdout: projectResult("failed:<script>alert(1)</script>") } });
+    const r = await aiReady({ exec });
+    const res = await r.create({ name: "Project-B" });
+    expect((res.json() as ProjectBody).message).toBe("Create failed — the project script reported an unrecognised detail");
+    for (const text of [res.body, JSON.stringify(inserts(r.append)), everythingLogged(r.made.log)]) expect(text).not.toContain("alert");
+  });
+
+  it("the first commit the account's git stopped: the project is created and the answer says the commit was not made", async () => {
+    const r = await aiReady({ exec: fakeMachine(FILE, { aiCreate: { stdout: projectResult("created:uncommitted") } }) });
+    const res = await r.create({ name: "Project-B" });
+    expect(res.json()).toEqual({
+      outcome: "project_created_uncommitted",
+      name: "Project-B",
+      path: PATH_B,
+      projectId: expect.stringMatching(UUID_RE) as string,
+      message: "project created — the first commit was not made; commit Project.md yourself",
+      directory: "written"
+    });
+    expect(inserts(r.append)[1]).toMatchObject({ outcome: "project_created_uncommitted", owner: "karl" });
+    expect(r.made.store.listProjects("karl", "Mac-Mini").map((p) => p.state)).toEqual(["ready"]);
+  });
+
+  it.each([["my app"], ["a.b"], [".x"], ["-x"], ["a/b"], [""], ["x".repeat(65)], [`ghp_${"q".repeat(36)}`]])(
+    "the name %j is 400 refused_name with its two rows; nothing is dialled and nothing recorded",
+    async (name) => {
+      const r = await aiReady();
+      const res = await r.create({ name });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: "refused_name" });
+      expectProjectRefusal(r, "refused_name");
+      expect(r.made.exec.calls).toEqual([]);
+      expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+      if (name.length > 3) expect(everythingLogged(r.made.log)).not.toContain(name);
+    }
+  );
+
+  it("a body that is not { name: string } is 400 bad_request — no audit row, nothing dialled", async () => {
+    const r = await aiReady();
+    const bodies: unknown[] = [{}, { name: 42 }, { name: null }, { name: ["a"] }, ["Project-B"], { path: "x" }];
+    for (const body of bodies) {
+      const res = await r.create(body);
+      expect(res.statusCode, JSON.stringify(body)).toBe(400);
+      expect(res.json()).toEqual({ error: "bad_request" });
+    }
+    expect(inserts(r.append)).toEqual([]);
+    expect(r.made.exec.calls).toEqual([]);
+  });
+
+  it("400 unexpected machine name; 409 not_connectable, no_profile, no_ai_users_root — before the body is read, no audit row", async () => {
+    const r = await aiReady();
+    addMachine(r.made.registry, "Studio");
+    const bad = await r.create({ name: "Project-B" }, { machine: encodeURIComponent("a b") });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json()).toEqual({ error: "unexpected machine name" });
+    const ghost = await r.create({ name: "Project-B" }, { machine: "Ghost" });
+    expect(ghost.statusCode).toBe(409);
+    expect(ghost.json()).toEqual({ error: "not_connectable", message: "no dev machine with logicalName 'Ghost'" });
+    const studio = await r.create({}, { machine: "Studio" });
+    expect(studio.statusCode).toBe(409);
+    expect(studio.json()).toEqual({ error: "no_ai_users_root" });
+    expect(inserts(r.append)).toEqual([]);
+    expect(r.made.exec.calls).toEqual([]);
+  });
+
+  it.each([
+    ["the AI_Users scan fails", { aiProjects: { code: 2 } }, ["scan"]],
+    ["the machine cannot be reached", { reject: true }, ["scan"]],
+    ["the old root's list fails", { projects: { code: 2 } }, ["scan", "old-list"]]
+  ])("when %s the name cannot be checked, so nothing is created (fail closed)", async (_label, over, dialled) => {
+    const exec = fakeMachine(FILE, over);
+    const r = await aiReady({ exec });
+    const res = await r.create({ name: "Project-B" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      outcome: "failed",
+      name: "Project-B",
+      path: PATH_B,
+      projectId: null,
+      message: "Create failed — the machine's folders could not be listed, so the name could not be checked",
+      directory: "skipped"
+    });
+    expect(dials(exec)).toEqual(dialled);
+    const rows = inserts(r.append);
+    expect(rows.map((row) => row.rowKind)).toEqual(["attempted", "result"]);
+    expect(rows[1]).toMatchObject({ outcome: "failed", reason: "scan_failed", owner: "karl" });
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+    expectFirstParty(res.body);
+  });
+
+  it("a directory file that cannot be written does not fail the creation: the answer says so", async () => {
+    const r = await aiReady({ exec: fakeMachine(FILE, { aiWrite: { stdout: projectResult("failed:write failed") } }) });
+    const res = await r.create({ name: "Project-B" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ outcome: "project_created", message: "project created", directory: "failed" });
+    expect(r.made.store.listProjects("karl", "Mac-Mini").map((p) => p.state)).toEqual(["ready"]);
+  });
+
+  it("an audit row that cannot be written fails loud: nothing is dialled without its write-ahead row", async () => {
+    const r = await aiReady();
+    r.append.mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    const res = await r.create({ name: "Project-B" });
+    expect(res.statusCode).toBe(500);
+    expect(r.made.exec.calls).toEqual([]);
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+    expect(projectLines(r.made.log).error).toEqual([expect.objectContaining({ action: "create", errName: "Error" })]);
+  });
+});
+
+describe("POST /console/api/machines/:name/ai-projects/adopt (identity slice 1)", () => {
+  const PATH_C = `${AI_BASE}/cloned-repo`;
+
+  it("is guarded, takes JSON only, and needs the passphrase window", async () => {
+    const r = await aiReady();
+    expect((await r.adopt({ path: PATH_C }, { headers: {} })).statusCode).toBe(401);
+    const bearer = await r.adopt({ path: PATH_C }, { headers: admin });
+    expect(bearer.statusCode).toBe(403);
+    expect(bearer.json()).toEqual({ error: "step_up_cookie_only" });
+    const cold = await r.adopt({ path: PATH_C }, { headers: { cookie: await login(r.made.app) } });
+    expect(cold.json()).toEqual({ error: "step_up_required" });
+    const cross = await r.adopt({ path: PATH_C }, { headers: { cookie: r.cookie, "sec-fetch-site": "cross-site" } });
+    expect(cross.json()).toEqual({ error: "cross_origin_rejected" });
+    const form = await r.made.app.inject({ method: "POST", url: aiAdoptUrl("Mac-Mini"), headers: { cookie: r.cookie, "content-type": "application/x-www-form-urlencoded" }, payload: "path=x" });
+    expect(form.statusCode).toBe(415);
+    const head = await r.made.app.inject({ method: "HEAD", url: aiAdoptUrl("Mac-Mini"), headers: admin });
+    expect(head.statusCode).toBe(404);
+    expect(r.made.exec.calls).toEqual([]);
+    expect(inserts(r.append)).toEqual([]);
+    expect(submitLines(r.made.log, "console.project_denied").warn.map((l) => (l as { action: string }).action)).toEqual(["adopt", "adopt"]);
+  });
+
+  it("adopts a folder of the base: attempted row, pending record, the adopt script once (never a create script), ready record, result row, directory refresh [Review Focus 2]", async () => {
+    const r = await aiReady();
+    const res = await r.adopt({ path: PATH_C });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as ProjectBody;
+    expect(body).toEqual({ outcome: "project_adopted", name: "cloned-repo", path: PATH_C, projectId: expect.stringMatching(UUID_RE) as string, message: "project adopted", directory: "written" });
+    expect(dials(r.made.exec)).toEqual(["adopt", "scan", "old-list", "write"]);
+    const adopt = r.made.exec.calls[0] as ExecCall;
+    expect(adopt.opts).toEqual(PROJECT_BUDGET);
+    expect(adopt.command).not.toMatch(/\bgit\b/);
+    expect(occursOnlySingleQuoted(adopt.command, PATH_C)).toBe(true);
+    expect(parseProjectCardHead(cardIn(adopt.command))).toMatchObject({ name: "cloned-repo", projectId: body.projectId, aiSystem: "Claude" });
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([
+      expect.objectContaining({ projectId: body.projectId, name: "cloned-repo", nameKey: "clonedrepo", path: PATH_C, origin: "adopted", state: "ready", owner: "karl" })
+    ]);
+    const rows = inserts(r.append);
+    expect(rows.map((row) => [row.rowKind, row.owner])).toEqual([["attempted", "karl"], ["result", "karl"]]);
+    expect(rows[1]).toMatchObject({ outcome: "project_adopted" });
+    expect(projectLines(r.made.log).info).toEqual([
+      { event: "console.project", machine: "Mac-Mini", action: "adopt", outcome: "project_adopted", correlationId: expect.stringMatching(UUID_RE) as string, sessionIdHash: hashOf(r.cookie) }
+    ]);
+    expect(everythingLogged(r.made.log)).not.toContain("cloned-repo");
+    expectFirstParty(res.body);
+  });
+
+  it("admits a folder whose name has a space and a dot, and resolves what was typed before it is used", async () => {
+    const r = await aiReady();
+    const res = await r.adopt({ path: `${AI_BASE}/./Old Project 1.2/` });
+    expect(res.json()).toMatchObject({ outcome: "project_adopted", name: "Old Project 1.2", path: `${AI_BASE}/Old Project 1.2` });
+    expect(occursOnlySingleQuoted(r.made.exec.calls[0]?.command ?? "", `${AI_BASE}/Old Project 1.2`)).toBe(true);
+  });
+
+  it.each([[`${AI_BASE}/../x`], [`${AI_BASE}/a/b`], [`${ROOT}/Game_shelf`], [AI_BASE], [AI_ROOT], ["relative/path"], ["/"]])(
+    "the path %j is not a folder of the base: 400 refused_root with its two rows, nothing dialled",
+    async (path) => {
+      const r = await aiReady();
+      const res = await r.adopt({ path });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: "refused_root" });
+      expectProjectRefusal(r, "refused_root");
+      expect(r.made.exec.calls).toEqual([]);
+      expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+    }
+  );
+
+  it.each([[`${AI_BASE}/.hidden`], [`${AI_BASE}/it's`], [`${AI_BASE}/C#Sharp`], [`${AI_BASE}/ghp_${"q".repeat(36)}`], [`${AI_BASE}/${"x".repeat(65)}`]])(
+    "the folder %j is outside the name rule, the directory rule or the mask: 400 refused_name with its two rows, nothing dialled",
+    async (path) => {
+      const r = await aiReady();
+      const res = await r.adopt({ path });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: "refused_name" });
+      expectProjectRefusal(r, "refused_name");
+      expect(r.made.exec.calls).toEqual([]);
+    }
+  );
+
+  it("a body that is not { path: string } is 400 bad_request — no audit row", async () => {
+    const r = await aiReady();
+    for (const body of [{}, { path: 42 }, { path: null }, [PATH_C], { name: "x" }] as unknown[]) {
+      const res = await r.adopt(body);
+      expect(res.statusCode, JSON.stringify(body)).toBe(400);
+      expect(res.json()).toEqual({ error: "bad_request" });
+    }
+    expect(inserts(r.append)).toEqual([]);
+  });
+
+  it("a folder that already holds a Project.md: Adopt failed, in first-party words, and the record is removed [Review Focus 2]", async () => {
+    const exec = fakeMachine(FILE, { aiAdopt: { stdout: projectResult("failed:card exists") } });
+    const r = await aiReady({ exec });
+    const res = await r.adopt({ path: PATH_C });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ outcome: "failed", name: "cloned-repo", path: PATH_C, projectId: null, message: "Adopt failed — a file named Project.md is already there", directory: "written" });
+    expect(inserts(r.append)[1]).toMatchObject({ outcome: "failed", reason: "card exists", owner: "karl" });
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+    expect(exec.calls.some(isCreate)).toBe(false);
+  });
+
+  it.each([
+    ["folder missing", "Adopt failed — the folder is not there any more"],
+    ["name in use", "Adopt failed — a file is in the way of one of the project's folders"],
+    ["subfolders failed", "Adopt failed — the project's folders could not be made"],
+    ["card not written", "Adopt failed — Project.md could not be written"]
+  ])("the script's %j is a failed adoption with its own words, and never the create-only note about an unfinished folder", async (detail, message) => {
+    const r = await aiReady({ exec: fakeMachine(FILE, { aiAdopt: { stdout: projectResult(`failed:${detail}`) } }) });
+    const body = (await r.adopt({ path: PATH_C })).json() as ProjectBody;
+    expect(body.message).toBe(message);
+    expect(body.outcome).toBe("failed");
+  });
+
+  it("a folder whose name reads the same as a recorded project is refused as taken; nothing is dialled", async () => {
+    const r = await aiReady();
+    r.made.store.insertPendingProject({ projectId: randomUUID(), owner: "karl", machine: "Mac-Mini", aiSystem: "Claude", name: "Game_shelf", nameKey: "gameshelf", path: `${AI_BASE}/Game_shelf`, origin: "created", at: T0 });
+    const res = await r.adopt({ path: `${AI_BASE}/game-shelf` });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "name_taken", existing: { name: "Game_shelf", place: "record" } });
+    expectProjectRefusal(r, "refused_name_taken");
+    expect(r.made.exec.calls).toEqual([]);
+  });
+
+  it("a folder that is already Pantheon's project and lost its Project.md: Adopt writes the card again for the SAME record — no second record, no refusal [R1-1]", async () => {
+    const id = randomUUID();
+    const exec = fakeMachine(FILE, { aiProjects: { stdout: aiRecord(PATH_C, "-dddddd", "-") } });
+    const r = await aiReady({ exec });
+    r.made.store.insertPendingProject({ projectId: id, owner: "karl", machine: "Mac-Mini", aiSystem: "Claude", name: "cloned-repo", nameKey: "clonedrepo", path: PATH_C, origin: "adopted", at: T0 });
+    r.made.store.markProjectReady(id, T1);
+    // Without its card the folder reads "not set up", so the page offers Adopt for it.
+    expect(((await r.list()).json() as AiList).projects).toEqual([{ name: "cloned-repo", path: PATH_C, state: "not_set_up", projectId: null, missing: ["Project.md"], running: null }]);
+    const res = await r.adopt({ path: PATH_C });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      outcome: "project_adopted",
+      name: "cloned-repo",
+      path: PATH_C,
+      projectId: id,
+      message: "project adopted — Project.md was written again for the record Pantheon already had",
+      directory: "written"
+    });
+    // The card is the record's: its Project ID and its creation time, not a new one's.
+    const sent = exec.calls.filter(isAdopt);
+    expect(sent).toHaveLength(1);
+    expect(parseProjectCardHead(cardIn(sent[0]!.command))).toMatchObject({ name: "cloned-repo", projectId: id, createdAt: T0 });
+    expect(r.made.store.listProjects("karl", "Mac-Mini").map((p) => [p.projectId, p.state, p.origin])).toEqual([[id, "ready", "adopted"]]);
+    expect(inserts(r.append).slice(-2)).toMatchObject([
+      { rowKind: "attempted", owner: "karl" },
+      { rowKind: "result", outcome: "project_adopted", reason: "card_restored", owner: "karl" }
+    ]);
+  });
+
+  it("when writing the card again fails, the record stands and the answer still names it [R1-1]", async () => {
+    const id = randomUUID();
+    const r = await aiReady({ exec: fakeMachine(FILE, { aiAdopt: { stdout: projectResult("failed:card exists") } }) });
+    r.made.store.insertPendingProject({ projectId: id, owner: "karl", machine: "Mac-Mini", aiSystem: "Claude", name: "cloned-repo", nameKey: "clonedrepo", path: PATH_C, origin: "created", at: T0 });
+    r.made.store.markProjectReady(id, T1);
+    const res = await r.adopt({ path: PATH_C });
+    expect(res.json()).toEqual({ outcome: "failed", name: "cloned-repo", path: PATH_C, projectId: id, message: "Adopt failed — a file named Project.md is already there", directory: "written" });
+    expect(r.made.store.listProjects("karl", "Mac-Mini").map((p) => [p.projectId, p.state])).toEqual([[id, "ready"]]);
+  });
+
+  it("a record that is still PENDING for the folder is not taken over: the request is refused while that creation may be under way [R1-1]", async () => {
+    const r = await aiReady();
+    r.made.store.insertPendingProject({ projectId: randomUUID(), owner: "karl", machine: "Mac-Mini", aiSystem: "Claude", name: "cloned-repo", nameKey: "clonedrepo", path: PATH_C, origin: "created", at: new Date().toISOString() });
+    const res = await r.adopt({ path: PATH_C });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "name_taken", existing: { name: "cloned-repo", place: "record" } });
+    expect(r.made.exec.calls).toEqual([]);
+  });
+
+  it("an adoption that could not be confirmed keeps its pending record; one that never reached the machine removes it", async () => {
+    const lost = await aiReady({ exec: fakeMachine(FILE, { aiAdopt: { reject: new SshConnectionError("SSH connection to Mac-Mini dropped", "after_exec") } }) });
+    expect((await lost.adopt({ path: PATH_C })).json()).toMatchObject({ outcome: "unconfirmed", message: MSG_UNCONFIRMED_PROJECT });
+    expect(lost.made.store.listProjects("karl", "Mac-Mini").map((p) => p.state)).toEqual(["pending"]);
+    expect(inserts(lost.append)[1]).toMatchObject({ outcome: "unconfirmed", reason: "ssh_failed" });
+    await lost.made.app.close();
+
+    const down = await aiReady({ exec: fakeMachine(FILE, { aiAdopt: { reject: new SshConnectionError("connection to Mac-Mini timed out after 15000 ms") } }) });
+    const res = await down.adopt({ path: PATH_C });
+    expect(res.json()).toEqual({ outcome: "failed", name: "cloned-repo", path: PATH_C, projectId: null, message: "Adopt failed — Mac-Mini unreachable — timed out waiting for the machine", directory: "skipped" });
+    expect(down.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+  });
+});
+
+describe("POST /console/api/machines/:name/sessions — a project of the AI_Users layout (identity slice 1)", () => {
+  const PATH_B = `${AI_BASE}/Project-B`;
+
+  it("a folder that is exactly <aiUsersRoot>/Claude/<name> starts a plain Claude session there, beside the old root's folders", async () => {
+    const r = await machineReady({ settings: aiSettings() });
+    const res = await r.create({ folder: PATH_B });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ tmuxSession: "Project-B", path: PATH_B, outcome: "created_session", message: MSG_STARTED } satisfies SessionBody);
+    const command = r.made.exec.calls.at(-1)?.command ?? "";
+    expect(command).toContain(`tmux new-session -d -s 'Project-B' -c '${PATH_B}'`);
+    expect(occursOnlySingleQuoted(command, PATH_B)).toBe(true);
+    // An existing folder: the script makes nothing.
+    expect(command).not.toMatch(/^mkdir /m);
+    expect(inserts(r.append).map((row) => [row.rowKind, row.rowKind === "result" ? row.outcome : null])).toEqual([["attempted", null], ["result", "created_session"]]);
+    // The old root still works in the same request shape, relative or absolute.
+    const old = await r.create({ folder: "Game_shelf" });
+    expect(old.json()).toMatchObject({ outcome: "created_session", path: `${ROOT}/Game_shelf` });
+  });
+
+  it("what resolves to the same folder is admitted: a trailing slash, a '.' segment", async () => {
+    const r = await machineReady({ settings: aiSettings() });
+    const res = await r.create({ folder: `${AI_BASE}/./Project-B/` });
+    expect(res.json()).toMatchObject({ outcome: "created_session", path: PATH_B });
+  });
+
+  it.each([[`${AI_BASE}/Project-B/sub`], [AI_BASE], [AI_ROOT], [`${AI_ROOT}/Claude-other/x`], [`${AI_BASE}/../Projects.md`], ["/etc"]])(
+    "the folder %j is neither under the old root nor exactly one level below the new base: 400 refused_root, audited, nothing dialled",
+    async (folder) => {
+      const r = await machineReady({ settings: aiSettings() });
+      const res = await r.create({ folder });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: "refused_root" });
+      expectRefusalAudit(r, "refused_root", 0);
+    }
+  );
+
+  it.each([[`${AI_BASE}/.hidden`], [`${AI_BASE}/it's`], [`${AI_BASE}/C#Sharp`], [`${AI_BASE}/ghp_${"q".repeat(36)}`]])(
+    "the folder %j is one level below the base but outside the name rule or the mask: 400 refused_name, audited, nothing dialled",
+    async (folder) => {
+      const r = await machineReady({ settings: aiSettings() });
+      const res = await r.create({ folder });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: "refused_name" });
+      expectRefusalAudit(r, "refused_name", 0);
+    }
+  );
+
+  it("a machine with an AI_Users root and no old projects root starts a new-layout project; there New Project is 409 no_projects_root and any other folder 400 refused_root", async () => {
+    const r = await machineReady({ settings: aiSettings({ oldRoot: false }) });
+    const started = await r.create({ folder: PATH_B });
+    expect(started.statusCode).toBe(200);
+    expect(started.json()).toMatchObject({ outcome: "created_session", path: PATH_B, tmuxSession: "Project-B" });
+    const dialled = r.made.exec.calls.length;
+    const rows = inserts(r.append).length;
+    const newProject = await r.create({ newProject: "x" });
+    expect(newProject.statusCode).toBe(409);
+    expect(newProject.json()).toEqual({ error: "no_projects_root" });
+    expect(newProject.headers["cache-control"]).toBe("no-store");
+    // The 409 is the machine's state, not a refusal of the request: no audit row, nothing dialled (as for a machine without any root).
+    expect(inserts(r.append)).toHaveLength(rows);
+    expect(r.made.exec.calls).toHaveLength(dialled);
+    for (const folder of ["Game_shelf", `${ROOT}/Game_shelf`, "relative/path"]) {
+      const res = await r.create({ folder });
+      expect(res.statusCode, folder).toBe(400);
+      expect(res.json()).toEqual({ error: "refused_root" });
+    }
+    expect(r.made.exec.calls).toHaveLength(dialled);
+    // The old list has nothing to read there, as before.
+    const list = await r.made.app.inject({ method: "GET", url: projectsUrl("Mac-Mini"), headers: admin });
+    expect(list.statusCode).toBe(409);
+    expect(list.json()).toEqual({ error: "no_projects_root" });
+  });
+
+  it("a machine with neither root is 409 no_projects_root for a new-layout folder too", async () => {
+    const r = await machineReady({ settings: aiSettings() });
+    addMachine(r.made.registry, "Studio");
+    const res = await r.create({ folder: PATH_B }, { machine: "Studio" });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "no_projects_root" });
+    expect(r.made.exec.calls).toEqual([]);
+  });
+});
+
+describe("sign-in renews the directory file (identity slice 1)", () => {
+  it("every sign-in starts one refresh of the profile's machines; a refused sign-in starts none", async () => {
+    const made = makeApp({ login: true, settings: aiSettings() });
+    ({ app } = made);
+    addMachine(made.registry, "Mac-Mini");
+    const refused = await made.app.inject({ method: "POST", url: "/login", headers: { "content-type": "application/x-www-form-urlencoded" }, payload: "password=wrong" });
+    expect(refused.statusCode).toBe(401);
+    expect(made.signInRefresh).not.toHaveBeenCalled();
+    await login(made.app);
+    await login(made.app);
+    expect(made.signInRefresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("with the real refresher the file of each machine of the profile is rebuilt and written: scan, old list, write", async () => {
+    const exec = fakeMachine(FILE, { aiProjects: { stdout: aiRecord(`${AI_BASE}/cloned-repo`, "-------", "-") }, projects: { stdout: projectRecord(`${ROOT}/Game_shelf`) } });
+    const made = makeApp({ login: true, settings: aiSettings(), exec, signInRefresh: "real" });
+    ({ app } = made);
+    addMachine(made.registry, "Mac-Mini");
+    await login(made.app);
+    await made.signInRefresh.mock.results[0]?.value;
+    expect(dials(exec)).toEqual(["scan", "old-list", "write"]);
+    const text = Buffer.from(/text\(\) \{ printf '%s' '([A-Za-z0-9+/=]+)'; \}/.exec(exec.calls[2]?.command ?? "")?.[1] ?? "", "base64").toString("utf8");
+    expect(text).toContain("# Projects of karl on Mac-Mini\n");
+    expect(text).toContain(`- cloned-repo — ${AI_BASE}/cloned-repo\n`);
+    expect(text).toContain(`- Game_shelf — ${ROOT}/Game_shelf\n`);
+    expect(submitLines(made.directoryLog, "console.directory_refresh").info).toEqual([{ event: "console.directory_refresh", machine: "Mac-Mini", outcome: "written" }]);
   });
 });

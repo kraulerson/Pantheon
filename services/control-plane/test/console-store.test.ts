@@ -5,7 +5,15 @@ import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import type { CardFace } from "../src/console/cards.js";
-import { SqliteConsoleStore, type ConsoleSessionRow, type SubmitLogFields, type SubmitLogInsert, type SubmitLogOutcome } from "../src/console/store.js";
+import {
+  ProjectNameTakenError,
+  SqliteConsoleStore,
+  type ConsoleProjectRow,
+  type ConsoleSessionRow,
+  type SubmitLogFields,
+  type SubmitLogInsert,
+  type SubmitLogOutcome
+} from "../src/console/store.js";
 import { SUBMIT_MAX_BYTES } from "../src/console/submit.js";
 
 const T0 = "2026-10-16T10:00:00.000Z";
@@ -195,9 +203,11 @@ describe("SqliteConsoleStore", () => {
       "dismissed_at", "purge_after", "created_at", "updated_at", "options_json", "answered_at",
       "tmux_session", "pane_id", "proc_start", "cwd", "status", "waiting_for", "state", "state_reason", "last_seen_at", "ended_at", "closed_at",
       // console_submit_log: labels plus Karl's own masked words (text_masked, ≤ 4 KiB) — nothing a session wrote.
-      "at", "idempotency_key", "row_kind", "outcome", "reason", "status_at_send", "card_id", "text_masked", "pane_tail_hash"
+      "at", "idempotency_key", "row_kind", "outcome", "reason", "status_at_send", "card_id", "text_masked", "pane_tail_hash",
+      // Identity slice 1: the profile's user on an audit row; console_project holds names, a path and labels — no card text, no purpose line.
+      "owner", "project_id", "ai_system", "name", "name_key", "path", "origin"
     ]);
-    for (const table of ["console_card", "console_session", "console_submit_log"]) {
+    for (const table of ["console_card", "console_session", "console_submit_log", "console_project"]) {
       const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; type: string }[];
       expect(cols.length).toBeGreaterThan(0);
       for (const c of cols) {
@@ -622,7 +632,8 @@ describe("SqliteConsoleStore F2 submit log", () => {
       paneTailHash: null,
       version: 1,
       createdAt: T0,
-      updatedAt: T0
+      updatedAt: T0,
+      owner: null
     });
     expect(a.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     // In flight: only the attempted row exists, so a replay has nothing to return yet.
@@ -875,5 +886,305 @@ describe("closing an ended project", () => {
     s.upsertSession(ended("a"), T0);
     s.upsertCard(face({ sessionId: "a", projectKey: "proj" }), ASKS, 90, T0);
     expect(s.listCards({ openOnly: true })).toHaveLength(1);
+  });
+});
+
+/**
+ * `console_submit_log` as the store wrote it before identity slice 1 (HEAD 95cfe26 `src/console/store.ts`, `SCHEMA`,
+ * with the 8192-byte bound written out): no `owner` column.
+ */
+const PRE_SLICE1_SUBMIT_LOG_DDL = `
+CREATE TABLE IF NOT EXISTS console_submit_log (
+  id              TEXT PRIMARY KEY,
+  at              TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  row_kind        TEXT NOT NULL,
+  outcome         TEXT,
+  reason          TEXT,
+  machine         TEXT NOT NULL,
+  tmux_session    TEXT,
+  pane_id         TEXT,
+  claude_pid      INTEGER,
+  session_id      TEXT,
+  proc_start      TEXT,
+  status_at_send  TEXT,
+  card_id         TEXT,
+  text_masked     TEXT CHECK (text_masked IS NULL OR length(CAST(text_masked AS BLOB)) <= 8192),
+  pane_tail_hash  TEXT,
+  version         INTEGER NOT NULL DEFAULT 1,
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  CHECK ((row_kind = 'attempted' AND outcome IS NULL) OR (row_kind = 'result' AND outcome IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_console_submit_log_key_kind ON console_submit_log (idempotency_key, row_kind);
+CREATE INDEX IF NOT EXISTS idx_console_submit_log_card ON console_submit_log (card_id);
+CREATE TRIGGER IF NOT EXISTS console_submit_log_no_update BEFORE UPDATE ON console_submit_log
+BEGIN SELECT RAISE(ABORT, 'console_submit_log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS console_submit_log_no_delete BEFORE DELETE ON console_submit_log
+BEGIN SELECT RAISE(ABORT, 'console_submit_log is append-only'); END;
+`;
+
+describe("SqliteConsoleStore — the project record (identity slice 1)", () => {
+  const PID_A = "11111111-1111-4111-8111-111111111111";
+  const PID_B = "22222222-2222-4222-8222-222222222222";
+  const PID_C = "33333333-3333-4333-8333-333333333333";
+  const PID_D = "44444444-4444-4444-8444-444444444444";
+  const BASE = "/Users/karl/AI_Users/karl/Claude";
+
+  type PendingProject = Parameters<SqliteConsoleStore["insertPendingProject"]>[0];
+  const pending = (over: Partial<PendingProject> = {}): PendingProject => ({
+    projectId: PID_A,
+    owner: "karl",
+    machine: "Mac-Mini",
+    aiSystem: "Claude",
+    name: "Game_shelf",
+    nameKey: "gameshelf",
+    path: `${BASE}/Game_shelf`,
+    origin: "created",
+    at: T0,
+    ...over
+  });
+  const namesOf = (rows: readonly ConsoleProjectRow[]): string[] => rows.map((r) => r.name);
+
+  it("insertPendingProject stores a pending row with its owner and returns it", () => {
+    const s = new SqliteConsoleStore();
+    const row = s.insertPendingProject(pending());
+    expect(row).toEqual({
+      projectId: PID_A,
+      owner: "karl",
+      machine: "Mac-Mini",
+      aiSystem: "Claude",
+      name: "Game_shelf",
+      nameKey: "gameshelf",
+      path: `${BASE}/Game_shelf`,
+      origin: "created",
+      state: "pending",
+      version: 1,
+      createdAt: T0,
+      updatedAt: T0
+    });
+    expect(s.listProjects("karl", "Mac-Mini")).toEqual([row]);
+  });
+
+  it("an adopted project is recorded with that origin", () => {
+    const s = new SqliteConsoleStore();
+    expect(s.insertPendingProject(pending({ origin: "adopted" })).origin).toBe("adopted");
+  });
+
+  it("a second project whose name differs only by case, '_' or '-' is refused: one name key per owner, machine and AI system [Review Focus 3]", () => {
+    const s = new SqliteConsoleStore();
+    s.insertPendingProject(pending());
+    expect(() => s.insertPendingProject(pending({ projectId: PID_B, name: "game-shelf", nameKey: "gameshelf", path: `${BASE}/game-shelf` }))).toThrow(ProjectNameTakenError);
+    expect(namesOf(s.listProjects("karl", "Mac-Mini"))).toEqual(["Game_shelf"]);
+  });
+
+  it("a ready project holds its name key as a pending one does", () => {
+    const s = new SqliteConsoleStore();
+    s.insertPendingProject(pending());
+    expect(s.markProjectReady(PID_A, T1)).toBe(true);
+    expect(() => s.insertPendingProject(pending({ projectId: PID_B, name: "GAMESHELF", nameKey: "gameshelf", path: `${BASE}/GAMESHELF` }))).toThrow(ProjectNameTakenError);
+  });
+
+  it("the same path on the machine is refused, whatever the name key", () => {
+    const s = new SqliteConsoleStore();
+    s.insertPendingProject(pending());
+    expect(() => s.insertPendingProject(pending({ projectId: PID_B, owner: "alden", name: "Other", nameKey: "other" }))).toThrow(ProjectNameTakenError);
+    expect(s.listProjects("alden", "Mac-Mini")).toEqual([]);
+  });
+
+  it("the same name key is allowed on another machine, for another owner and in another AI system", () => {
+    const s = new SqliteConsoleStore();
+    s.insertPendingProject(pending());
+    s.insertPendingProject(pending({ projectId: PID_B, machine: "Linux-Dev", path: "/development/AI_Users/karl/Claude/Game_shelf" }));
+    s.insertPendingProject(pending({ projectId: PID_C, owner: "alden", path: "/Users/alden/AI_Users/alden/Claude/Game_shelf" }));
+    s.insertPendingProject(pending({ projectId: PID_D, aiSystem: "Codex", path: "/Users/karl/AI_Users/karl/Codex/Game_shelf" }));
+    expect(s.listProjects("karl", "Mac-Mini").map((r) => r.projectId).sort()).toEqual([PID_A, PID_D]);
+    expect(s.listProjects("karl", "Linux-Dev").map((r) => r.projectId)).toEqual([PID_B]);
+    expect(s.listProjects("alden", "Mac-Mini").map((r) => r.projectId)).toEqual([PID_C]);
+  });
+
+  it("ProjectNameTakenError carries fixed text: never the name, the path or the database's own words", () => {
+    const s = new SqliteConsoleStore();
+    s.insertPendingProject(pending());
+    let thrown: unknown;
+    try {
+      s.insertPendingProject(pending({ projectId: PID_B }));
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(ProjectNameTakenError);
+    expect((thrown as Error).message).toBe("a project with that name or path is already recorded");
+    expect((thrown as Error).name).toBe("ProjectNameTakenError");
+  });
+
+  it("a repeated project id is not a name clash: the database's own error comes through", () => {
+    const s = new SqliteConsoleStore();
+    s.insertPendingProject(pending());
+    let thrown: unknown;
+    try {
+      s.insertPendingProject(pending({ name: "Other", nameKey: "other", path: `${BASE}/Other` }));
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).not.toBeInstanceOf(ProjectNameTakenError);
+    expect(thrown).toMatchObject({ code: "SQLITE_CONSTRAINT_PRIMARYKEY" });
+    expect(namesOf(s.listProjects("karl", "Mac-Mini"))).toEqual(["Game_shelf"]);
+  });
+
+  it("markProjectReady turns a pending row ready once and raises its version; a second call changes nothing", () => {
+    const s = new SqliteConsoleStore();
+    s.insertPendingProject(pending());
+    expect(s.markProjectReady(PID_A, T1)).toBe(true);
+    expect(s.listProjects("karl", "Mac-Mini")).toEqual([expect.objectContaining({ projectId: PID_A, state: "ready", version: 2, createdAt: T0, updatedAt: T1 })]);
+    expect(s.markProjectReady(PID_A, T2)).toBe(false);
+    expect(s.listProjects("karl", "Mac-Mini")).toEqual([expect.objectContaining({ state: "ready", version: 2, updatedAt: T1 })]);
+    expect(s.markProjectReady(PID_B, T2)).toBe(false);
+  });
+
+  it("deletePendingProject removes a pending row; a ready row stays and the call answers false", () => {
+    const s = new SqliteConsoleStore();
+    s.insertPendingProject(pending());
+    s.insertPendingProject(pending({ projectId: PID_B, name: "Atlas", nameKey: "atlas", path: `${BASE}/Atlas` }));
+    s.markProjectReady(PID_B, T1);
+    expect(s.deletePendingProject(PID_A)).toBe(true);
+    expect(s.deletePendingProject(PID_A)).toBe(false);
+    expect(s.deletePendingProject(PID_B)).toBe(false);
+    expect(s.listProjects("karl", "Mac-Mini")).toEqual([expect.objectContaining({ projectId: PID_B, state: "ready" })]);
+  });
+
+  it("after a pending row is deleted its name and its path can be used again", () => {
+    const s = new SqliteConsoleStore();
+    s.insertPendingProject(pending());
+    s.deletePendingProject(PID_A);
+    expect(s.insertPendingProject(pending({ projectId: PID_B, at: T1 }))).toMatchObject({ projectId: PID_B, state: "pending", createdAt: T1 });
+  });
+
+  it("listProjects answers one owner's projects on one machine, ordered by name key and then by name", () => {
+    const s = new SqliteConsoleStore();
+    s.insertPendingProject(pending({ projectId: PID_A, name: "game-shelf", nameKey: "gameshelf", aiSystem: "Codex", path: "/Users/karl/AI_Users/karl/Codex/game-shelf" }));
+    s.insertPendingProject(pending({ projectId: PID_B, name: "Zeta", nameKey: "zeta", path: `${BASE}/Zeta` }));
+    s.insertPendingProject(pending({ projectId: PID_C, name: "Game_shelf", nameKey: "gameshelf", path: `${BASE}/Game_shelf` }));
+    s.insertPendingProject(pending({ projectId: PID_D, name: "atlas", nameKey: "atlas", path: `${BASE}/atlas` }));
+    s.insertPendingProject(pending({ projectId: "55555555-5555-4555-8555-555555555555", owner: "alden", name: "Hidden", nameKey: "hidden", path: `${BASE}/Hidden` }));
+    s.insertPendingProject(pending({ projectId: "66666666-6666-4666-8666-666666666666", machine: "Linux-Dev", name: "Elsewhere", nameKey: "elsewhere", path: "/development/Elsewhere" }));
+    // Same key "gameshelf" twice (two AI systems): "Game_shelf" sorts before "game-shelf" (capital G is the lower code unit).
+    expect(namesOf(s.listProjects("karl", "Mac-Mini"))).toEqual(["atlas", "Game_shelf", "game-shelf", "Zeta"]);
+    expect(s.listProjects("karl", "nowhere")).toEqual([]);
+  });
+
+  it("the table refuses an origin or a state outside its vocabulary", () => {
+    const s = new SqliteConsoleStore();
+    const db = (s as unknown as { db: Database.Database }).db;
+    const rawInsert = (id: string, origin: string, state: string) =>
+      db
+        .prepare(
+          "INSERT INTO console_project (project_id, owner, machine, ai_system, name, name_key, path, origin, state, version, created_at, updated_at) VALUES (?, 'karl', 'Mac-Mini', 'Claude', ?, ?, ?, ?, ?, 1, ?, ?)"
+        )
+        .run(id, id, id, `/x/${id}`, origin, state, T0, T0);
+    expect(() => rawInsert("p1", "copied", "pending")).toThrow(/CHECK/);
+    expect(() => rawInsert("p2", "created", "done")).toThrow(/CHECK/);
+    expect(() => rawInsert("p3", "adopted", "ready")).not.toThrow();
+    expect(() => s.insertPendingProject(pending({ origin: "copied" as never }))).toThrow(/CHECK/);
+  });
+
+  it("a database written before this slice gains console_project and the owner column and keeps its rows; a second open adds nothing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "console-store-slice1-"));
+    try {
+      const file = join(dir, "today.db");
+      const raw = new Database(file);
+      raw.exec(F1_SCHEMA);
+      raw.exec("ALTER TABLE console_card ADD COLUMN asks_you INTEGER NOT NULL DEFAULT 0");
+      raw.exec("ALTER TABLE console_card ADD COLUMN options_json TEXT NOT NULL DEFAULT '[]'");
+      raw.exec("ALTER TABLE console_card ADD COLUMN answered_at TEXT");
+      raw.exec("ALTER TABLE console_session ADD COLUMN closed_at TEXT");
+      raw.exec(PRE_SLICE1_SUBMIT_LOG_DDL);
+      raw
+        .prepare(
+          `INSERT INTO console_submit_log (id, at, idempotency_key, row_kind, outcome, reason, machine, tmux_session, version, created_at, updated_at)
+           VALUES ('old-row', ?, ?, 'result', 'created_session', NULL, 'Mac-Mini', 'work', 1, ?, ?)`
+        )
+        .run(T0, IDEM, T0, T0);
+      const before = (raw.pragma("table_info(console_submit_log)") as { name: string }[]).map((c) => c.name);
+      expect(before).not.toContain("owner");
+      expect(raw.prepare("SELECT name FROM sqlite_master WHERE name = 'console_project'").get()).toBeUndefined();
+      raw.close();
+
+      const s = new SqliteConsoleStore(file);
+      const db = (s as unknown as { db: Database.Database }).db;
+      const logCols = db.pragma("table_info(console_submit_log)") as { name: string; type: string; notnull: number; dflt_value: string | null }[];
+      expect(logCols.map((c) => c.name)).toEqual([...before, "owner"]);
+      expect(logCols.find((c) => c.name === "owner")).toMatchObject({ type: "TEXT", notnull: 0, dflt_value: null });
+      expect(columnNames(s, "console_project")).toEqual([
+        "project_id", "owner", "machine", "ai_system", "name", "name_key", "path", "origin", "state", "version", "created_at", "updated_at"
+      ]);
+      const indexes = db.pragma("index_list(console_project)") as { name: string; unique: number }[];
+      expect(indexes.find((i) => i.name === "idx_console_project_name")).toMatchObject({ unique: 1 });
+      expect(indexes.find((i) => i.name === "idx_console_project_path")).toMatchObject({ unique: 1 });
+      // The row written before the slice is still there, unchanged, and reads back without an owner.
+      expect(s.findSubmitResult(IDEM)).toMatchObject({ id: "old-row", outcome: "created_session", machine: "Mac-Mini", tmuxSession: "work", owner: null, at: T0 });
+      // The append-only triggers survived the added column, and new rows go in through the ordinary path.
+      expect(() => db.prepare("UPDATE console_submit_log SET owner = 'karl' WHERE id = 'old-row'").run()).toThrow(/console_submit_log is append-only/);
+      const key = randomUUID();
+      expect(s.appendSubmitLog({ at: T1, idempotencyKey: key, rowKind: "result", outcome: "project_created", machine: "Mac-Mini", owner: "karl" })).toMatchObject({ owner: "karl", outcome: "project_created" });
+      expect(s.insertPendingProject(pending())).toMatchObject({ state: "pending" });
+      s.close();
+
+      const again = new SqliteConsoleStore(file);
+      expect(columnNames(again, "console_submit_log")).toEqual([...before, "owner"]);
+      expect(again.listProjects("karl", "Mac-Mini")).toHaveLength(1);
+      expect(again.findSubmitResult(key)).toMatchObject({ owner: "karl" });
+      again.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("appendSubmitLog stores the owner and each of the four project outcomes; a row without an owner reads null", () => {
+    const s = new SqliteConsoleStore();
+    for (const outcome of ["project_created", "project_created_uncommitted", "project_adopted", "refused_name_taken"] as const) {
+      const key = randomUUID();
+      const attemptedRow = s.appendSubmitLog({ at: T0, idempotencyKey: key, rowKind: "attempted", machine: "Mac-Mini", owner: "karl" });
+      expect(attemptedRow).toMatchObject({ rowKind: "attempted", outcome: null, owner: "karl" });
+      const result = s.appendSubmitLog({ at: T1, idempotencyKey: key, rowKind: "result", outcome, machine: "Mac-Mini", owner: "karl" });
+      expect(result).toMatchObject({ rowKind: "result", outcome, owner: "karl", machine: "Mac-Mini" });
+      expect(s.findSubmitResult(key)).toEqual(result);
+    }
+    expect(s.appendSubmitLog(attempted()).owner).toBeNull();
+  });
+
+  it("an outcome that only resembles a project outcome is still a RangeError and writes nothing", () => {
+    const s = new SqliteConsoleStore();
+    const key = randomUUID();
+    for (const bad of ["project_create", "project_created ", "PROJECT_CREATED", "refused_name_take"]) {
+      expect(() => s.appendSubmitLog({ at: T0, idempotencyKey: key, rowKind: "result", outcome: bad as SubmitLogOutcome, machine: "Mac-Mini", owner: "karl" }), bad).toThrow(RangeError);
+    }
+    expect(s.findSubmitResult(key)).toBeUndefined();
+  });
+});
+
+describe("lastSessionByFolder (review finding R1-6)", () => {
+  it("gives the newest last-seen time of each folder on one machine, however many newer sessions there are elsewhere", () => {
+    const s = new SqliteConsoleStore();
+    s.upsertSession(session({ sessionId: "old-1", cwd: "/Users/karl/AI_Users/karl/Claude/Project-B", lastSeenAt: T0 }), T0);
+    s.upsertSession(session({ sessionId: "old-2", cwd: "/Users/karl/AI_Users/karl/Claude/Project-B", lastSeenAt: T1 }), T1);
+    // 501 newer sessions in another folder: the list's cap of 500 no longer reaches the two above.
+    for (let i = 0; i < 501; i++) s.upsertSession(session({ sessionId: `new-${i}`, cwd: "/Users/karl/proj", lastSeenAt: T2 }), T2);
+    expect(s.listSessions("Mac-Mini").some((r) => r.cwd.endsWith("/Project-B"))).toBe(false);
+    const last = s.lastSessionByFolder("Mac-Mini", "sh-");
+    expect(last.get("/Users/karl/AI_Users/karl/Claude/Project-B")).toBe(T1);
+    expect(last.get("/Users/karl/proj")).toBe(T2);
+    expect(last.size).toBe(2);
+  });
+
+  it("leaves out another machine's sessions and the sessions whose tmux name starts with the given prefix", () => {
+    const s = new SqliteConsoleStore();
+    s.upsertSession(session({ sessionId: "a", cwd: "/p/one", lastSeenAt: T0 }), T0);
+    s.upsertSession(session({ sessionId: "b", cwd: "/p/two", tmuxSession: "sh-Mac-Mini", lastSeenAt: T1 }), T1);
+    s.upsertSession(session({ sessionId: "c", cwd: "/p/three", machine: "Linux-Dev", lastSeenAt: T2 }), T2);
+    // A name that merely contains the prefix further in is a project's session: only its first characters are compared.
+    s.upsertSession(session({ sessionId: "d", cwd: "/p/four", tmuxSession: "wash-day", lastSeenAt: T1 }), T1);
+    expect([...s.lastSessionByFolder("Mac-Mini", "sh-")].sort()).toEqual([["/p/four", T1], ["/p/one", T0]]);
+    expect([...s.lastSessionByFolder("Linux-Dev", "sh-")]).toEqual([["/p/three", T2]]);
+    expect(s.lastSessionByFolder("Nowhere", "sh-").size).toBe(0);
   });
 });

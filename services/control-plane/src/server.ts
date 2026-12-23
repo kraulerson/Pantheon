@@ -29,6 +29,7 @@ import { buildApp } from "./http/app.js";
 import { StepUpWindow } from "./http/auth/step-up.js";
 import { maskSecrets } from "./console/masking.js";
 import { createConsolePoller, createProbeExec, type PollerLogger } from "./console/poller.js";
+import { createDirectoryRefresher } from "./console/project-directory.js";
 import { DEFAULT_CONSOLE_SETTINGS, loadConsoleSettings, projectsRootFor, type ConsoleSettingsResult } from "./console/settings.js";
 import { SqliteConsoleStore } from "./console/store.js";
 import { SqliteRegistry, seedDefaults } from "./registry/sqlite-repository.js";
@@ -191,6 +192,17 @@ export async function createServer(cfg: ServerConfig): Promise<FastifyInstance> 
     mask: maskSecrets,
     log: stderrLogger({ module: "console-poller" })
   });
+  // Identity slice 1: the refresher of each machine's generated Projects.md, built once so overlapping refreshes of
+  // one machine share a run. It dials through the same pooled, custody-bound path as every other console command.
+  const consoleDirectory = createDirectoryRefresher({
+    registry,
+    settings: consoleSettings,
+    exec: (target, handle, command, opts) => sshPool.run(target, handle, command, opts),
+    store: consoleStore,
+    mask: maskSecrets,
+    now: () => new Date().toISOString(),
+    log: stderrLogger({ module: "console-directory" })
+  });
 
   const app = buildApp({
     adminToken: cfg.adminToken,
@@ -217,7 +229,8 @@ export async function createServer(cfg: ServerConfig): Promise<FastifyInstance> 
       mask: maskSecrets,
       // F2 Task 3 (R4): ONE window per process, so every route that consults it sees the same elevation state.
       stepUp: new StepUpWindow(),
-      log: stderrLogger({ module: "console-routes" })
+      log: stderrLogger({ module: "console-routes" }),
+      directory: consoleDirectory
     }
   });
   consoleLog.info({ event: "console.routes_mounted", settingsPath: consoleSettingsPath, settingsOk: consoleSettings.ok }, "console routes mounted");

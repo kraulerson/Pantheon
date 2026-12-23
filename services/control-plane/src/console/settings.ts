@@ -1,11 +1,13 @@
 /**
  * Maestro Console settings file (spec §7): poll cadence, card retention, the areas vocabulary, the
  * per-project look and area map, the All-tab areas, the skill → areas map and (F2 Task 7) the
- * per-machine projects root behind the drawer shell and the new-session flow. Schema-validated when
- * loaded; a bad entry is refused with the ENTRY NAME and the RULE, never the offending value (same
- * hygiene as `approvalSourcesFrom`). `reminders` / `telegram` keys are accepted and ignored in F1.
+ * per-machine projects root behind the drawer shell and the new-session flow, and (identity slice 1)
+ * the one profile with its AI_Users root per machine. Schema-validated when loaded; a bad entry is
+ * refused with the ENTRY NAME and the RULE, never the offending value (same hygiene as
+ * `approvalSourcesFrom`). `reminders` / `telegram` keys are accepted and ignored in F1.
  */
 
+import { posix } from "node:path";
 import { remoteDirProblem, TMUX_SESSION_NAME_RE } from "../devmachine/tmux.js";
 
 export interface ProjectSettings {
@@ -22,6 +24,23 @@ export interface MachineSettings {
   readonly projectsRoot: string;
 }
 
+/** A profile's settings on one dev machine (identity slice 1): `profiles.<user>.machines.<logicalName>` in the settings file. */
+export interface ProfileMachineSettings {
+  /**
+   * The user's `AI_Users/<system user>` folder on that machine, absolute and in resolved form (no trailing `/`, no
+   * empty or `.` segment), so the one projects base built from it compares exactly with the paths the machine reports.
+   */
+  readonly aiUsersRoot: string;
+}
+
+/** The profile (design §7.1; ruling G1: exactly one in this version): the user and, per machine, where their AI_Users folder is. */
+export interface ProfileSettings {
+  /** The user's name: the `profiles` key, and the owner written on every record. */
+  readonly user: string;
+  /** Key = dev-machine logical name. A machine without an entry has no AI_Users root. */
+  readonly machines: Readonly<Record<string, ProfileMachineSettings>>;
+}
+
 export interface ConsoleSettings {
   readonly pollSeconds: number;
   readonly retention: { readonly cardsDays: number };
@@ -33,6 +52,8 @@ export interface ConsoleSettings {
   readonly skills: Readonly<Record<string, readonly string[]>>;
   /** Key = dev-machine logical name. A machine without an entry has no drawer shell and no new-session flow. */
   readonly machines: Readonly<Record<string, MachineSettings>>;
+  /** The one profile; absent when the file has no `profiles` key (then no machine has an AI_Users root). */
+  readonly profile?: ProfileSettings;
 }
 
 export type ConsoleSettingsResult =
@@ -60,8 +81,19 @@ const VISIBLE_RE = /^[^\p{C}\s]+$/u;
  * A `machines` key names a REGISTERED dev machine, so it takes the registry's `LOGICAL_NAME_RE` shape (a leading
  * `_` allowed, never a leading `-` or `.`), capped at 64 characters — the registry is the authority on names (T7-1).
  */
-const MACHINE_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
+export const MACHINE_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
 const MACHINE_FIELDS: readonly string[] = ["projectsRoot"];
+/** A `profiles` key is the user's name: a lowercase letter, then lowercase letters, digits, `_` or `-`, up to 32. */
+export const PROFILE_USER_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+/**
+ * An AI_Users root may be at most this many UTF-8 bytes, so the deepest path a project script quotes —
+ * `<root>/Claude/<64-character name>/Project_Files` — stays inside the 512-byte remote-directory rule.
+ */
+export const AI_USERS_ROOT_MAX_BYTES = 400;
+/** The AI system folder under an AI_Users root (design §6.1). Claude Code is the only AI system of the first version. */
+export const AI_SYSTEM_FOLDER = "Claude";
+const PROFILE_FIELDS: readonly string[] = ["machines"];
+const PROFILE_MACHINE_FIELDS: readonly string[] = ["aiUsersRoot"];
 
 class Refusal extends Error {
   constructor(readonly entry: string, readonly rule: string) {
@@ -135,6 +167,56 @@ function machineFrom(key: string, v: unknown): MachineSettings {
   return problem === undefined ? { projectsRoot: root } : refuse(`${at}.projectsRoot`, problem);
 }
 
+/** True when one resolved absolute folder equals, contains or lies inside the other — by whole segments, so `/a/Claude` and `/a/Claude Projects` are siblings. */
+function foldersOverlap(a: string, b: string): boolean {
+  const inside = (inner: string, outer: string): boolean => inner === outer || inner.startsWith(outer === "/" ? outer : `${outer}/`);
+  return inside(a, b) || inside(b, a);
+}
+
+/** `oldRoot` is the same machine's `machines.<name>.projectsRoot`, when it has one: the two lists must never show one folder twice. */
+function profileMachineFrom(at: string, v: unknown, oldRoot: string | undefined): ProfileMachineSettings {
+  const o = objectAt(v, at);
+  for (const field of Object.keys(o)) {
+    if (!PROFILE_MACHINE_FIELDS.includes(field)) return refuse(PLAIN_KEY_RE.test(field) ? `${at}.${field}` : keyEntry(at, field), "is not a known profile machine setting");
+  }
+  const entry = `${at}.aiUsersRoot`;
+  const root = o["aiUsersRoot"];
+  if (typeof root !== "string") return refuse(entry, "must be an absolute path (a string starting with '/')");
+  // The allow-list every project command applies again at mint time: a root it would refuse is refused here, by rule, never by value.
+  const problem = remoteDirProblem(root);
+  if (problem !== undefined) return refuse(entry, problem);
+  if (Buffer.byteLength(root, "utf8") > AI_USERS_ROOT_MAX_BYTES) return refuse(entry, `must be at most ${AI_USERS_ROOT_MAX_BYTES} bytes`);
+  // Absolute and free of `..` (the rule above), so this only drops a trailing '/', an empty segment and a '.' segment.
+  const aiUsersRoot = posix.resolve(root);
+  if (oldRoot !== undefined && foldersOverlap(posix.join(aiUsersRoot, AI_SYSTEM_FOLDER), posix.resolve(oldRoot))) {
+    return refuse(entry, "must not overlap the machine's projectsRoot");
+  }
+  return { aiUsersRoot };
+}
+
+function profileFrom(v: unknown, machines: Readonly<Record<string, MachineSettings>>): ProfileSettings {
+  const all = objectAt(v, "profiles");
+  const users = Object.keys(all);
+  const user = users[0];
+  if (users.length !== 1 || user === undefined) return refuse("profiles", "must hold exactly one profile in this version");
+  const at = keyEntry("profiles", user);
+  if (!PROFILE_USER_RE.test(user)) return refuse(at, "key must be a user name (a lowercase letter, then lowercase letters, digits, '_' or '-', up to 32)");
+  const o = objectAt(all[user], at);
+  for (const field of Object.keys(o)) {
+    if (!PROFILE_FIELDS.includes(field)) return refuse(PLAIN_KEY_RE.test(field) ? `${at}.${field}` : keyEntry(at, field), "is not a known profile setting");
+  }
+  const machinesAt = `${at}.machines`;
+  // Object.fromEntries defines own properties, so a key like "__proto__" cannot reach the prototype.
+  const perMachine = Object.fromEntries(
+    Object.entries(o["machines"] === undefined ? {} : objectAt(o["machines"], machinesAt)).map(([key, m]) => {
+      const machineAt = keyEntry(machinesAt, key);
+      if (!MACHINE_KEY_RE.test(key)) return refuse(machineAt, "key must be a dev-machine logical name");
+      return [key, profileMachineFrom(machineAt, m, Object.hasOwn(machines, key) ? machines[key]?.projectsRoot : undefined)] as const;
+    }),
+  );
+  return { user, machines: perMachine };
+}
+
 function parse(raw: string): ConsoleSettings {
   let parsed: unknown;
   try {
@@ -179,7 +261,9 @@ function parse(raw: string): ConsoleSettings {
     }),
   );
 
-  return { pollSeconds, retention: { cardsDays }, areas, projects, allTabAreas, skills, machines };
+  const profile = root["profiles"] === undefined ? undefined : profileFrom(root["profiles"], machines);
+
+  return { pollSeconds, retention: { cardsDays }, areas, projects, allTabAreas, skills, machines, ...(profile !== undefined ? { profile } : {}) };
 }
 
 /** Parse the file text. `undefined` / blank → the defaults. Never echoes a value in a refusal. */
@@ -201,4 +285,10 @@ export function loadConsoleSettings(path: string, readFile: (p: string) => strin
 /** The machine's configured projects root (own entries only), or undefined: no drawer shell and no new-session flow for it. */
 export function projectsRootFor(settings: ConsoleSettings, logicalName: string): string | undefined {
   return Object.hasOwn(settings.machines, logicalName) ? settings.machines[logicalName]?.projectsRoot : undefined;
+}
+
+/** The profile's AI_Users root on the machine (own entries only), or undefined: no profile, or no root for that machine. */
+export function aiUsersRootFor(settings: ConsoleSettings, logicalName: string): string | undefined {
+  const machines = settings.profile?.machines;
+  return machines !== undefined && Object.hasOwn(machines, logicalName) ? machines[logicalName]?.aiUsersRoot : undefined;
 }

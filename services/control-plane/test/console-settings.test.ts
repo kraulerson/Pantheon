@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { consoleSettingsFrom, DEFAULT_CONSOLE_SETTINGS, loadConsoleSettings, projectsRootFor } from "../src/console/settings.js";
+import { aiUsersRootFor, consoleSettingsFrom, DEFAULT_CONSOLE_SETTINGS, loadConsoleSettings, projectsRootFor } from "../src/console/settings.js";
 
 const SPEC_EXAMPLE = `{
   "pollSeconds": 5,
@@ -250,5 +250,184 @@ describe("console settings — machines (F2 Task 7: machine shells)", () => {
     if (!r.ok) return;
     expect(projectsRootFor(r.settings, "constructor")).toBe("/x");
     expect(Object.getPrototypeOf(r.settings.machines)).toBe(Object.prototype);
+  });
+});
+
+describe("console settings — profiles (identity slice 1: the AI_Users root of a profile on a machine)", () => {
+  const AI_ROOT = "/Users/karl/AI_Users/karl";
+  const ROOT_ENTRY = 'profiles["karl"].machines["Mac-Mini"].aiUsersRoot';
+  /** One profile `karl` with one machine root; `before` is spliced in front as further top-level keys. */
+  const withAiRoot = (root: unknown, before = ""): string =>
+    `{${before}"profiles":{"karl":{"machines":{"Mac-Mini":{"aiUsersRoot":${JSON.stringify(root)}}}}}}`;
+  const oldRoot = (root: string): string => `"machines":{"Mac-Mini":{"projectsRoot":${JSON.stringify(root)}}},`;
+
+  it("a profile with one machine root loads; aiUsersRootFor answers it, and nothing for an unlisted machine or __proto__", () => {
+    const r = consoleSettingsFrom(withAiRoot(AI_ROOT));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.settings.profile).toEqual({ user: "karl", machines: { "Mac-Mini": { aiUsersRoot: AI_ROOT } } });
+    expect(aiUsersRootFor(r.settings, "Mac-Mini")).toBe(AI_ROOT);
+    expect(aiUsersRootFor(r.settings, "Linux-Dev")).toBeUndefined();
+    expect(aiUsersRootFor(r.settings, "__proto__")).toBeUndefined();
+    expect(aiUsersRootFor(r.settings, "constructor")).toBeUndefined();
+  });
+
+  it("two profiles are refused: exactly one in this version", () => {
+    const r = consoleSettingsFrom('{"profiles":{"karl":{"machines":{}},"alden":{"machines":{}}}}');
+    expect(r).toEqual({ ok: false, entry: "profiles", message: "profiles must hold exactly one profile in this version" });
+  });
+
+  it("an empty profiles object is refused with the same message", () => {
+    expect(consoleSettingsFrom('{"profiles":{}}')).toEqual({
+      ok: false,
+      entry: "profiles",
+      message: "profiles must hold exactly one profile in this version"
+    });
+  });
+
+  it("profiles, a profile, its machines and a machine entry must each be a JSON object", () => {
+    const cases: readonly (readonly [string, string])[] = [
+      ['{"profiles":[]}', "profiles"],
+      ['{"profiles":{"karl":"x"}}', 'profiles["karl"]'],
+      ['{"profiles":{"karl":{"machines":[]}}}', 'profiles["karl"].machines'],
+      ['{"profiles":{"karl":{"machines":{"Mac-Mini":"/x"}}}}', 'profiles["karl"].machines["Mac-Mini"]']
+    ];
+    for (const [text, entry] of cases) {
+      expect(consoleSettingsFrom(text)).toEqual({ ok: false, entry, message: `${entry} must be a JSON object` });
+    }
+  });
+
+  it.each([["Karl"], ["1karl"], ["karl smith"], ["k".repeat(33)], [""]])("the profile key %j is refused as not a user name, naming the key entry only", (key) => {
+    const r = consoleSettingsFrom(`{"profiles":{${JSON.stringify(key)}:{"machines":{"Mac-Mini":{"aiUsersRoot":"/SECRET/root"}}}}}`);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.entry).toBe(`profiles[${JSON.stringify(key)}]`);
+    expect(r.message).toMatch(/key must be a user name \(a lowercase letter, then lowercase letters, digits, '_' or '-', up to 32\)$/);
+    expect(r.message).not.toContain("SECRET");
+  });
+
+  it("a 32-character lowercase user name with digits, '_' and '-' is accepted", () => {
+    const user = `k${"a1_-".repeat(7)}abc`;
+    expect(user.length).toBe(32);
+    const r = consoleSettingsFrom(`{"profiles":{"${user}":{"machines":{}}}}`);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.settings.profile?.user).toBe(user);
+  });
+
+  it.each([
+    ["a relative root", "relative", /must be an absolute path/],
+    ["a root holding a single quote", "/Users/karl/it's", /must not contain a single quote/],
+    ["a root holding '#'", "/Users/karl/AI#Users", /must not contain '#'/],
+    ["a root with a .. segment", "/Users/karl/../root", /must not contain a '\.\.' path segment/],
+    ["a 401-byte root", `/${"x".repeat(400)}`, /must be at most 400 bytes/],
+    ["a missing root", undefined, /must be an absolute path \(a string starting with '\/'\)/],
+    ["a non-string root", 5, /must be an absolute path \(a string starting with '\/'\)/]
+  ])("%s is refused as the machine's aiUsersRoot, naming the rule and never the value", (_label, root, rule) => {
+    const r = consoleSettingsFrom(root === undefined ? '{"profiles":{"karl":{"machines":{"Mac-Mini":{}}}}}' : withAiRoot(root));
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.entry).toBe(ROOT_ENTRY);
+    expect(r.message).toMatch(rule);
+    expect(r.message).not.toContain("karl/");
+    expect(r.message).not.toContain("xxxx");
+    expect(r.message).not.toContain("relative");
+  });
+
+  it("a root of exactly 400 bytes is accepted", () => {
+    const root = `/${"x".repeat(399)}`;
+    const r = consoleSettingsFrom(withAiRoot(root));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(aiUsersRootFor(r.settings, "Mac-Mini")).toBe(root);
+  });
+
+  it.each([
+    ["the old root lies inside <aiUsersRoot>/Claude", `${AI_ROOT}/Claude/old`, AI_ROOT],
+    ["the old root IS <aiUsersRoot>/Claude", `${AI_ROOT}/Claude`, AI_ROOT],
+    ["the aiUsersRoot lies under the old root", "/Users/karl/Documents/Claude Projects", "/Users/karl/Documents/Claude Projects/AI_Users/karl"],
+    ["the old root is '/'", "/", AI_ROOT],
+    ["the same folders written with a trailing slash", `${AI_ROOT}/Claude/old/`, `${AI_ROOT}/`]
+  ])("an overlap with the machine's projectsRoot is refused: %s", (_label, projectsRoot, aiRoot) => {
+    expect(consoleSettingsFrom(withAiRoot(aiRoot, oldRoot(projectsRoot)))).toEqual({
+      ok: false,
+      entry: ROOT_ENTRY,
+      message: `${ROOT_ENTRY} must not overlap the machine's projectsRoot`
+    });
+  });
+
+  it("a projectsRoot that only shares a name prefix with <aiUsersRoot>/Claude does not overlap", () => {
+    // "<...>/Documents/Claude Projects" is a sibling of "<...>/Documents/Claude", not inside it.
+    const r = consoleSettingsFrom(withAiRoot("/Users/karl/Documents", oldRoot("/Users/karl/Documents/Claude Projects")));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(aiUsersRootFor(r.settings, "Mac-Mini")).toBe("/Users/karl/Documents");
+    expect(projectsRootFor(r.settings, "Mac-Mini")).toBe("/Users/karl/Documents/Claude Projects");
+  });
+
+  it("another machine's projectsRoot is not compared: the overlap rule is per machine", () => {
+    const r = consoleSettingsFrom(withAiRoot(AI_ROOT, `"machines":{"Linux-Dev":{"projectsRoot":"${AI_ROOT}/Claude/old"}},`));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(aiUsersRootFor(r.settings, "Mac-Mini")).toBe(AI_ROOT);
+    expect(projectsRootFor(r.settings, "Linux-Dev")).toBe(`${AI_ROOT}/Claude/old`);
+  });
+
+  it("the root is stored in resolved form: a trailing slash and an empty or '.' segment are dropped", () => {
+    for (const written of [`${AI_ROOT}/`, "/Users/karl//AI_Users/karl", "/Users/karl/./AI_Users/karl"]) {
+      const r = consoleSettingsFrom(withAiRoot(written));
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(aiUsersRootFor(r.settings, "Mac-Mini")).toBe(AI_ROOT);
+    }
+  });
+
+  it("an unknown field in a profile or in a profile machine is refused, naming the entry only", () => {
+    const profile = consoleSettingsFrom('{"profiles":{"karl":{"machines":{},"machine":"SECRET-VALUE"}}}');
+    expect(profile).toEqual({ ok: false, entry: 'profiles["karl"].machine', message: 'profiles["karl"].machine is not a known profile setting' });
+    const machine = consoleSettingsFrom('{"profiles":{"karl":{"machines":{"Mac-Mini":{"aiUsersRoot":"/x","aiUserRoot":"SECRET-VALUE"}}}}}');
+    expect(machine).toEqual({
+      ok: false,
+      entry: 'profiles["karl"].machines["Mac-Mini"].aiUserRoot',
+      message: 'profiles["karl"].machines["Mac-Mini"].aiUserRoot is not a known profile machine setting'
+    });
+  });
+
+  it("a profile machine key that is not a logical name is refused, naming the key only", () => {
+    const r = consoleSettingsFrom('{"profiles":{"karl":{"machines":{"bad key":{"aiUsersRoot":"/SECRET"}}}}}');
+    expect(r).toEqual({
+      ok: false,
+      entry: 'profiles["karl"].machines["bad key"]',
+      message: 'profiles["karl"].machines["bad key"] key must be a dev-machine logical name'
+    });
+  });
+
+  it("a __proto__ machine key in a profile is stored as data, never reaching the prototype", () => {
+    const r = consoleSettingsFrom('{"profiles":{"karl":{"machines":{"__proto__":{"aiUsersRoot":"/x"}}}}}');
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(Object.keys(r.settings.profile?.machines ?? {})).toEqual(["__proto__"]);
+    expect(Object.getPrototypeOf(r.settings.profile?.machines)).toBe(Object.prototype);
+    expect(aiUsersRootFor(r.settings, "__proto__")).toBe("/x");
+    expect(({} as Record<string, unknown>)["aiUsersRoot"]).toBeUndefined();
+  });
+
+  it("a profile without a machines key has no roots", () => {
+    const r = consoleSettingsFrom('{"profiles":{"karl":{}}}');
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.settings.profile).toEqual({ user: "karl", machines: {} });
+    expect(aiUsersRootFor(r.settings, "Mac-Mini")).toBeUndefined();
+  });
+
+  it("an F2 file without profiles loads unchanged: no profile, and no AI_Users root for any machine", () => {
+    const r = consoleSettingsFrom(`{"machines":{"Mac-Mini":{"projectsRoot":"/Users/karl/Documents/Claude Projects"}}}`);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.settings.profile).toBeUndefined();
+    expect("profile" in r.settings).toBe(false);
+    expect(r.settings.machines).toEqual({ "Mac-Mini": { projectsRoot: "/Users/karl/Documents/Claude Projects" } });
+    expect(aiUsersRootFor(r.settings, "Mac-Mini")).toBeUndefined();
+    expect(aiUsersRootFor(DEFAULT_CONSOLE_SETTINGS, "Mac-Mini")).toBeUndefined();
   });
 });
