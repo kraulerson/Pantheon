@@ -211,7 +211,8 @@ Linux-Dev, which is set at the deploy. Interface: `docs/api and interfaces/conso
 6. **P6 — Adopt is careful.** It never replaces a `Project.md`, never runs `git init`, never commits, and refuses a
    symbolic link.
 7. **P7 — the directory file.** `Projects.md` is rendered on the server, also lists the folders not yet moved from
-   the old root, and is cut at 48 KiB.
+   the old root, and is cut at 48 KiB. Since the second review a folder of the old root is listed only when every
+   part of its path below that root is a listable name; the others are counted in one line (R2-2).
 8. **P8 — moved to slice 3.** Telling a project's repository to ignore `Identity/` waits until identity folders exist.
 9. **P9 — creating does not start.** A new project appears in the list and is started from there. The old
    "Create project" under the old root still makes the folder and starts a session.

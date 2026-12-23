@@ -145,9 +145,12 @@ export function parseProjectCardHead(text: string): ProjectCardFields | undefine
 
 /**
  * Text a reader cannot see: a format character (zero-width space or joiner, word joiner, byte-order mark, soft
- * hyphen, a tag character, a directional mark) or one of the two Unicode line breaks.
+ * hyphen, a tag character, a directional mark), one of the two Unicode line breaks, any other code point Unicode
+ * marks as ignorable by default (variation selectors, the combining grapheme joiner, the Hangul fillers), and the
+ * braille blank. A character class cannot list every glyph that happens to draw nothing: this is the documented
+ * set, not a proof.
  */
-const UNSEEN_RE = /[\p{Cf}\p{Zl}\p{Zp}]/u;
+const UNSEEN_RE = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/u;
 
 /**
  * True for a C0 control other than tab, DEL, a C1 control or a bidirectional control (by code point: eslint's
@@ -167,10 +170,10 @@ function holdsControl(line: string): boolean {
  * The one line of purpose a card offers: the first line after the end marker that is not blank, not a heading and
  * not the placeholder sentence, trimmed and cut to {@link PURPOSE_MAX_CHARS} code points (a closing `…` included).
  * Undefined when there is no such line, no end marker, or the line holds a control or bidirectional-control
- * character (a tab is allowed), another format character a reader cannot see (zero-width, a tag, a byte-order mark)
- * or a Unicode line or paragraph separator: such a line is not shortened or cleaned, it is not used. What is left is
- * free text of at most {@link PURPOSE_MAX_CHARS} characters that a session in the project can write — markup
- * included; the directory renderer escapes only what would break its table.
+ * character (a tab is allowed), another character a reader cannot see (zero-width, a tag, a byte-order mark, a
+ * variation selector, a filler) or a Unicode line or paragraph separator: such a line is not shortened or cleaned, it
+ * is not used. What is left is free text of at most {@link PURPOSE_MAX_CHARS} characters that a session in the
+ * project can write — markup included; the directory renderer escapes only what would break its table.
  */
 export function cardPurposeLine(text: string): string | undefined {
   const lines = text.split("\n").map(stripCr);
@@ -207,6 +210,8 @@ export interface DirectoryInput {
   readonly notSetUp: readonly { readonly name: string; readonly path: string }[];
   /** Folders still under the machine's old projects root. */
   readonly notMoved: readonly { readonly name: string; readonly path: string }[];
+  /** Old-root folders that are not written because a part of their path is not a listable name: counted only. */
+  readonly notMovedLeftOut?: number;
 }
 
 const TABLE_HEAD = "| Project | AI system | Primary identity | Sub-identities | Created | Last session | Purpose | Path |";
@@ -238,6 +243,9 @@ const listItem = (e: { readonly name: string; readonly path: string }): string =
 /** A line's cost in the file: its UTF-8 bytes and its line end. */
 const lineBytes = (line: string): number => Buffer.byteLength(line, "utf8") + 1;
 const closingLines = (left: number): readonly string[] => ["", `… and ${left} more. The full list is on the Console page.`];
+const NOT_MOVED_HEAD: readonly string[] = ["", "## Not yet moved into this layout", ""];
+/** The one line that stands for old-root folders whose path holds a name Pantheon does not list: a count, never the text. */
+const leftOutLine = (count: number): string => `- … and ${count} more, in folders whose names Pantheon does not list.`;
 
 /**
  * The text of `Projects.md`: the generated-file line, the title, the table of ready projects (or `No projects yet.`),
@@ -251,12 +259,14 @@ export function renderProjectsDirectory(input: DirectoryInput): string {
     `# Projects of ${input.user} on ${input.machine}`
   ];
   if (input.ready.length === 0) lines.push("", "No projects yet.");
+  const leftOut = Math.max(0, Math.floor(input.notMovedLeftOut ?? 0));
 
   /** Every entry in file order, with the lines its section needs in front of its first entry. */
   const entries: { readonly before: readonly string[]; readonly line: string }[] = [
     ...input.ready.map((e, i) => ({ before: i === 0 ? ["", TABLE_HEAD, TABLE_RULE] : [], line: tableRow(e) })),
     ...input.notSetUp.map((e, i) => ({ before: i === 0 ? ["", "## Not set up yet", ""] : [], line: listItem(e) })),
-    ...input.notMoved.map((e, i) => ({ before: i === 0 ? ["", "## Not yet moved into this layout", ""] : [], line: listItem(e) }))
+    ...input.notMoved.map((e, i) => ({ before: i === 0 ? NOT_MOVED_HEAD : [], line: listItem(e) })),
+    ...(leftOut > 0 ? [{ before: input.notMoved.length === 0 ? NOT_MOVED_HEAD : [], line: leftOutLine(leftOut) }] : [])
   ];
 
   let bytes = lines.reduce((sum, l) => sum + lineBytes(l), 0);

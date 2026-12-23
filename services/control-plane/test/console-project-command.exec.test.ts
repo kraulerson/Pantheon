@@ -484,4 +484,15 @@ describe("write the directory file, run", () => {
     expect(lstatSync(join(root, "Projects.md")).isSymbolicLink()).toBe(true);
     expect(readdirSync(root)).toEqual(["Projects.md"]);
   });
+
+  it("a Projects.md that is a link to a FOLDER is a foreign file too, not a failed write [R2-4]", (ctx) => {
+    needs(ctx);
+    mkdirSync(root, { recursive: true });
+    mkdirSync(join(work, "elsewhere"));
+    symlinkSync(join(work, "elsewhere"), join(root, "Projects.md"));
+    expect(write(TEXT)).toEqual({ outcome: "failed", detail: "foreign file", folderMade: false });
+    expect(lstatSync(join(root, "Projects.md")).isSymbolicLink()).toBe(true);
+    expect(readdirSync(join(work, "elsewhere"))).toEqual([]);
+    expect(readdirSync(root)).toEqual(["Projects.md"]);
+  });
 });

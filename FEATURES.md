@@ -644,8 +644,11 @@ slice 2 and UAT session 8.
 (an owner on every record), K1, L2, X1; TM-020, TM-030, TM-034; Bible §4, §5 (`console_project`, DM-7), §9 C.9
 and C.10. Audit: `docs/security-audits/identity-slice-1-projects-security-audit.md`.
 
-**Test Coverage:** `Test Files 86 passed | 1 skipped (87)`, `Tests 2155 passed | 5 skipped | 1 todo (2161)` on the
-staged tree, measured 2026-12-22. New test files: `console-profile`, `console-project-card`,
+**Test Coverage:** `Test Files 86 passed | 1 skipped (87)`, `Tests 2169 passed | 5 skipped | 1 todo (2175)` on the
+Mac checkout after the second and third reviews' fixes, measured 2026-12-23 (2155 of 2161 before them). The split between
+passed and skipped depends on where the suite runs: some tests skip when a tool or a local file is missing. On the
+commit before those fixes a fresh clone on the Mac gave 2153 passed and 7 skipped, and CI on Linux 2152 passed and 8
+skipped, of the same 2161. New test files: `console-profile`, `console-project-card`,
 `console-project-command`, `console-project-command.exec` (the four scripts really run through `/bin/sh` in
 temp folders, under a root with a space and shell characters), `console-project-directory`. Extended:
 `console-settings`, `console-store`, `console-routes`, `console-page`, `browser-auth`, `http-app`.
@@ -661,6 +664,9 @@ temp folders, under a root with a space and shell characters), `console-project-
 - **A repository that ships its own `Project.md` cannot be set up** while that file is there.
 - **The purpose line is free text** (160 characters) that any session in the project can write and other
   sessions read in `Projects.md` (TM-030, residual R-B of the audit).
+- **A purpose line with an invisible character is not shown at all,** and that includes most coloured emoji: they
+  carry a variation selector (U+FE0F), which is refused with the other characters a reader cannot see. The row then
+  shows "—" and nothing says why.
 - **Identity columns read "none yet" and "none"** for every project until slice 3.
 - **Audit rows of Create and Adopt do not name the project** (no Project ID on the row).
 - **An empty list is not proof:** a root that is not there, a mistyped root and a disk that is not mounted all

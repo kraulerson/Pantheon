@@ -83,14 +83,18 @@ page (markup in a machine-reported name stays text; no `innerHTML` write).
   any command text; new names limited to letters, digits, `_` and `-`; the list rebuilt by scanning while the record
   is never overwritten by a scan; everything a machine reports shown as text; writes only inside the `AI_Users` root;
   an existing folder changed only by Adopt. The conversation-ID control of this row belongs to slice 4.
-- **TM-030** (text read as instructions): slice 1 adds one channel, the generated `Projects.md`. After R1-3 its only
-  project-written text is the purpose line (residual R-B). The row stays provisional: profiles and memories are later
-  slices.
+- **TM-030** (text read as instructions): slice 1 adds one channel, the generated `Projects.md`. After R1-3 and the
+  second review's R2-2, the text in it that a session on the machine can choose is: the purpose line (residual R-B),
+  and folder names, each held to the listable-name rule (letters, digits, space, `.`, `_`, `-`) — also every part of
+  an old-root folder's path below that root. The row stays provisional: profiles and memories are later slices.
 
 ## Verification
 
-- Full suite after the fixes: `Test Files 86 passed | 1 skipped (87)`, `Tests 2155 passed | 5 skipped | 1 todo
-  (2161)`, exit 0. `npm run lint` exit 0. `npm run build` exit 0.
+- Full suite after the first review's fixes, on the Mac checkout: `Test Files 86 passed | 1 skipped (87)`, `Tests
+  2155 passed | 5 skipped | 1 todo (2161)`, exit 0. `npm run lint` exit 0. `npm run build` exit 0. The split between
+  passed and skipped depends on where the suite runs (some tests skip when a tool or a local file is missing): on
+  the same commit the second reviewer's fresh clone gave `2153 passed | 7 skipped`, and CI on Linux `2152 passed | 8
+  skipped`, of the same 2161 (R2-7).
 - The 49 tests that verify the fixes, run by name: `Tests 49 passed | 2112 skipped (2161)`, exit 0.
 - Mutation checks during the build (one per test group, 28 in all across Tasks 1 to 7) and six more for the fix pass;
   every one failed the named test and was restored (`restored: file and tree as before`).
@@ -110,7 +114,7 @@ page (markup in a machine-reported name stays text; no `innerHTML` write).
 | Id | Residual | Why it is left |
 |---|---|---|
 | R-A (R1-1) | Pantheon keeps the record of a project whose folder was removed or renamed outside Pantheon, so the name stays taken. The project comes back by making the folder again under its name and adopting it. Freeing the name for good needs the record removed, which is not a page action; the name hint in the form cannot see such a record. | A record must not vanish because a listing was empty: a disk that is not mounted lists as empty. A "forget this project" action with its own confirmation is proposed to Karl for the backlog. |
-| R-B (R1-3, TM-030) | The purpose line: up to 160 characters of free text that any session in a project can write and that other sessions read in `Projects.md`. Markup and links are not stripped. | The one field the design gives a project to describe itself; single line, bounded, nothing invisible. |
+| R-B (R1-3, TM-030) | The purpose line: up to 160 characters of free text that any session in a project can write and that other sessions read in `Projects.md`. Markup and links are not stripped. | The one field the design gives a project to describe itself; single line, bounded, and refused when it holds a character of the classes Pantheon knows to be invisible (controls, format characters, default-ignorable code points, the two Unicode line breaks, the braille blank). No character class can list every glyph that draws nothing. |
 | R-C (R1-10) | If `<root>/Claude` is a symbolic link, Create works through it and the list shows nothing. | Needs the base folder replaced by a link by hand. Follow-up: treat a linked base as "not a folder". |
 | R-D (R1-12) | Audit rows of Create and Adopt carry machine, owner, outcome and reason, not the Project ID; a refused or failed request leaves no trace of the name asked for. | The plan gives the rows `owner` only and keeps names out of logs; rows and records match by time, machine and owner. A column is slice 2's to add. |
 | R-E (R1-13a) | A scan output cut at 2 MiB reads as a complete list. | About 700 projects with full cards on one machine. Follow-up: a closing record. |
@@ -119,3 +123,31 @@ page (markup in a machine-reported name stays text; no `innerHTML` write).
 | R-H | A root that is not there lists as empty, so a mistyped root or an unmounted disk reads as "no projects", and the first Create makes the whole path. | Needed so the first Create on a fresh machine works. The deploy card names each root and it is checked by hand. |
 | R-I | A repository that ships its own `Project.md` cannot be set up; a folder that is not set up cannot be started from the page; a formatter that re-spaces the card's head turns a ready project into "card does not match"; a renamed profile, root or machine orphans its records; session rows and session-start audit rows carry no `owner`. | Each is the plan's rule as written. For UAT session 8. |
 | R-J (G1) | The `owner` on a record is bookkeeping, not a wall: every signed-in operator session acts as the one profile's user. | One operator, by Karl's ruling G1; the wall is a separate machine account per person, which a later version adds. |
+
+## Round 2 — review of pull request #2 (2026-12-22)
+
+On Karl's instruction of 2026-12-22 ("push the commit, review with an adversarial PR Reviewer subagent, iterate until
+clean, then merge") the change was pushed as `feat/identity-slice-1-projects` and opened as pull request #2. A second
+fresh reviewer (`pr-adversary`, Fable, max effort, read-only, its own clone at `c4b65f4`) returned **MAJOR_CONCERNS**:
+two Important and five Minor findings. It could not break the quoting, the card-restore branch (not reachable for
+another owner's or another machine's record), the name check, or the refresher's queue.
+
+| Finding | What was wrong | Fix | Evidence |
+|---|---|---|---|
+| R2-1 (Important) | CI on the pull request was red at `Security - Dependency audit` (`parse5` high, `semver` moderate, `hono` low; none from this change), and the seven later steps — among them the approval-log checks — did not run. | BUGS #101: `npm audit fix` in `services/control-plane`, lockfile only; the three ranges pinned in `test/dependency-floors.test.ts`. | Floors test `3 failed` first; then `npm audit` → `found 0 vulnerabilities`, exit 0. |
+| R2-2 (Important, TM-030) | An old-root folder's whole path was written into `Projects.md`. The old list goes two levels deep and holds the parent folder to no name rule, so a session with a shell could put free text, invisible characters included, into the file. Two sentences of this audit said otherwise. | A folder of the old root is written only when every part of its path below the root passes the listable-name rule; the others are counted in one line and none of their text is written. The sentences are corrected above. | Directory test `an old-root folder is written only when … [R2-2]`, failing first. |
+| R2-3 (Minor) | The purpose line admitted characters outside the format class that still show nothing (variation selectors, the combining grapheme joiner, Hangul fillers, the braille blank). | It also refuses `\p{Default_Ignorable_Code_Point}` and U+2800. | Six new purpose cases, each failing first. |
+| R2-4 (Minor) | A link named `Projects.md` that points to a folder was reported `write failed`, not `foreign file`: the folder test followed the link and ran first. | The link test runs first. | Exec case `… a link to a FOLDER is a foreign file too … [R2-4]`, failing first. |
+| R2-6 (Minor) | No test pinned that the card-restore branch of Adopt is limited to this owner and this machine. | Two route tests (another owner's record: 409, nothing dialled; another machine's record: a record of its own). | They pass on the code as it was: the behaviour was right, the pin was missing. |
+| R2-7 (Minor) | The stated test totals did not reproduce in a fresh clone. | The totals now name where they were measured (above, and in `FEATURES.md`). | CI log of run 51233205849: `2152 passed`, `8 skipped`. |
+
+Residual from round 2:
+
+| Id | Residual | Why it is left |
+|---|---|---|
+| R-K (R2-5) | Create's name check compares with the folders the list shows. A hand-made folder the list leaves out because of its name (`_foo`, `-foo`) is not seen, so Create `foo` goes ahead although the design counts the two as one name. | Needs a hand-made folder whose name starts with `_`, `-` or a space. The fix (the scan parser also returns the names it drops) belongs with the scan's closing record, residual R-E. |
+
+Verification after the round-2 fixes, on the Mac checkout (`services/control-plane`): `Test Files 86 passed | 1 skipped
+(87)`, `Tests 2168 passed | 5 skipped | 1 todo (2174)`, exit 0; `npm run lint` exit 0; `npm run build` exit 0; `npm
+audit --audit-level=high` exit 0 with `found 0 vulnerabilities`; the installed `parse5`, `semver`, `hono` and
+`entities` are the new versions. Not run in round 2: the dialog in a browser; real SSH.

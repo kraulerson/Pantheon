@@ -323,8 +323,8 @@ ${RESULT_FUNCTION}
 [ -d '${root}' ] || result skipped no-root
 text() { printf '%s' '${textB64}'; }
 text | base64 -d >/dev/null 2>&1 || result failed "${WRITE_FAILED}"
-if [ -L '${tmp}' ] || [ -d '${file}' ]; then result failed "${WRITE_FAILED}"; fi
 if [ -L '${file}' ]; then result failed "${FOREIGN_FILE_DETAIL}"; fi
+if [ -L '${tmp}' ] || [ -d '${file}' ]; then result failed "${WRITE_FAILED}"; fi
 if [ -s '${file}' ] && [ "$(head -c ${PROJECTS_DIRECTORY_MARKER.length} '${file}' 2>/dev/null)" != '${PROJECTS_DIRECTORY_MARKER}' ]; then result failed "${FOREIGN_FILE_DETAIL}"; fi
 text | base64 -d > '${tmp}' 2>/dev/null || result failed "${WRITE_FAILED}"
 mv -f '${tmp}' '${file}' 2>/dev/null || result failed "${WRITE_FAILED}"

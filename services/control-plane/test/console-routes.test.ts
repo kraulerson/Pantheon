@@ -3124,6 +3124,31 @@ describe("POST /console/api/machines/:name/ai-projects/adopt (identity slice 1)"
     expect(r.made.store.listProjects("karl", "Mac-Mini").map((p) => [p.projectId, p.state])).toEqual([[id, "ready"]]);
   });
 
+  it("another owner's ready record for the folder is not taken over: refused, nothing dialled [R2-6]", async () => {
+    const r = await aiReady();
+    const id = randomUUID();
+    r.made.store.insertPendingProject({ projectId: id, owner: "someone-else", machine: "Mac-Mini", aiSystem: "Claude", name: "cloned-repo", nameKey: "clonedrepo", path: PATH_C, origin: "created", at: T0 });
+    r.made.store.markProjectReady(id, T1);
+    const res = await r.adopt({ path: PATH_C });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: "name_taken", existing: { name: "cloned-repo", place: "record" } });
+    expect(r.made.exec.calls).toEqual([]);
+    expect(r.made.store.listProjects("someone-else", "Mac-Mini").map((p) => [p.projectId, p.state])).toEqual([[id, "ready"]]);
+    expect(r.made.store.listProjects("karl", "Mac-Mini")).toEqual([]);
+  });
+
+  it("a ready record for the same path on ANOTHER machine is not reused: this machine's adoption gets a record of its own [R2-6]", async () => {
+    const r = await aiReady();
+    const other = randomUUID();
+    r.made.store.insertPendingProject({ projectId: other, owner: "karl", machine: "Linux-Dev", aiSystem: "Claude", name: "cloned-repo", nameKey: "clonedrepo", path: PATH_C, origin: "created", at: T0 });
+    r.made.store.markProjectReady(other, T1);
+    const body = (await r.adopt({ path: PATH_C })).json() as ProjectBody;
+    expect(body).toMatchObject({ outcome: "project_adopted", message: "project adopted" });
+    expect(body.projectId).not.toBe(other);
+    expect(r.made.store.listProjects("karl", "Mac-Mini").map((p) => p.projectId)).toEqual([body.projectId]);
+    expect(r.made.store.listProjects("karl", "Linux-Dev").map((p) => p.projectId)).toEqual([other]);
+  });
+
   it("a record that is still PENDING for the folder is not taken over: the request is refused while that creation may be under way [R1-1]", async () => {
     const r = await aiReady();
     r.made.store.insertPendingProject({ projectId: randomUUID(), owner: "karl", machine: "Mac-Mini", aiSystem: "Claude", name: "cloned-repo", nameKey: "clonedrepo", path: PATH_C, origin: "created", at: new Date().toISOString() });

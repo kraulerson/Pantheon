@@ -232,7 +232,14 @@ describe("the purpose line of a card", () => {
     ["an Arabic letter mark", "A shelf\u061cfor games"],
     ["a tag character", "A shelf\u{e0041}\u{e0042} for games"],
     ["a line separator", "A shelf\u2028for games"],
-    ["a paragraph separator", "A shelf\u2029for games"]
+    ["a paragraph separator", "A shelf\u2029for games"],
+    // Review round 2 (R2-3): characters outside the format class that still show nothing.
+    ["a variation selector", "A shelf\ufe0ffor games"],
+    ["a supplementary variation selector", "A shelf\u{e0100}for games"],
+    ["a combining grapheme joiner", "A shelf\u034ffor games"],
+    ["a Hangul filler", "A shelf\u3164for games"],
+    ["a Hangul choseong filler", "A shelf\u115ffor games"],
+    ["a braille blank", "A shelf\u2800for games"]
   ])("a line holding %s gives no purpose at all", (_label, line) => {
     expect(cardPurposeLine(withAbout("", line, "A clean second line."))).toBeUndefined();
   });
@@ -311,6 +318,17 @@ describe("the directory file (Projects.md)", () => {
 
   it("with no entries at all the table is replaced by one line and no list heading is written", () => {
     expect(renderProjectsDirectory(input())).toBe([FIRST_LINE, "# Projects of karl on Mac-Mini", "", "No projects yet.", ""].join("\n"));
+  });
+
+  it("old-root folders that are only counted get the section's heading and one line, also when none of that root is written [R3-2]", () => {
+    const text = renderProjectsDirectory(input({ notMoved: [], notMovedLeftOut: 2 }));
+    expect(text).toBe(
+      [FIRST_LINE, "# Projects of karl on Mac-Mini", "", "No projects yet.", "", "## Not yet moved into this layout", "", "- … and 2 more, in folders whose names Pantheon does not list.", ""].join("\n")
+    );
+    // With a written folder the line follows it under the one heading; a count of zero adds nothing.
+    const both = renderProjectsDirectory(input({ notMoved: [{ name: "Game_shelf", path: "/old/Game_shelf" }], notMovedLeftOut: 1 }));
+    expect(both.split("\n").slice(-5)).toEqual(["## Not yet moved into this layout", "", "- Game_shelf — /old/Game_shelf", "- … and 1 more, in folders whose names Pantheon does not list.", ""]);
+    expect(renderProjectsDirectory(input({ notMovedLeftOut: 0 }))).toBe(renderProjectsDirectory(input()));
   });
 
   it("an empty list leaves its heading out; the other list keeps its own", () => {

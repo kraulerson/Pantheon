@@ -38,6 +38,18 @@ for handoff clarity. Categories are ordered by impact severity.
   project's row from Pantheon's record, not from a card a session can rewrite; a hand-written `Projects.md` is left
   alone; a creation that stops at `git init` leaves a folder Adopt can finish. Audit and residuals:
   `docs/security-audits/identity-slice-1-projects-security-audit.md`.
+- 2026-12-22 **Second review, on pull request #2 (verdict: major concerns; fixed before the merge).** A folder of the
+  old projects root is written into `Projects.md` only when every part of its path below the root is a listable
+  name; the others are counted in one line and no word of their path is written (the old list goes two levels deep
+  and held a parent folder to no name rule). The purpose line also refuses variation selectors, the combining
+  grapheme joiner, the Hangul fillers and the braille blank. A link named `Projects.md` that points to a folder is
+  reported as a foreign file, like any other link of that name. Two tests pin that the card-restore branch of Adopt
+  is limited to this owner and this machine.
+- 2026-12-22 **Dependency audit green again (BUGS #101).** `npm audit fix` in `services/control-plane`, lockfile
+  only: `parse5` 8.0.1 → 8.1.1 (high, GHSA-wp8c-jm64-5g84; test environment only), `semver` 7.8.4 → 7.8.6
+  (moderate, GHSA-rfgr-cjwv-66j6), `hono` 4.13.19 → 4.13.28 (low, GHSA-fchq-xxfc-3c5m), and `entities` 8.0.0 →
+  9.0.0 under `parse5`. The ranges are pinned in `test/dependency-floors.test.ts`. The red audit step had also kept
+  CI's seven later steps from running.
 
 ### Data Model
 - 2026-12-22 **New table `console_project`; new nullable column `console_submit_log.owner`.** Both additive (ruling A):

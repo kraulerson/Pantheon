@@ -17,10 +17,12 @@
  * `ready` project gives the file more than its name and path, and what it gives comes from Pantheon's RECORD — the
  * AI system, the identities (none in this slice: the record holds none yet) and the creation time — never from the
  * card, which every session in the project can rewrite. The one thing a card contributes is the purpose line
- * `cardPurposeLine` admits: at most 160 characters of free text, with nothing a reader cannot see. A folder whose
- * card does not match is listed by name and path under "Not set up yet". A `Projects.md` that Pantheon did not
- * write is never replaced: the refresh then ends `blocked`. A refresh never throws and never fails the request that
- * asked for it; its log lines name the machine and the outcome, never a project or a path.
+ * `cardPurposeLine` admits: at most 160 characters of free text, without the characters it knows a reader cannot
+ * see. A folder whose card does not match is listed by name and path under "Not set up yet"; a folder of the old
+ * root is listed by name and path only when every part of that path below the root is a listable name, and is
+ * counted otherwise. A `Projects.md` that Pantheon did not write is never replaced: the refresh then ends `blocked`.
+ * A refresh never throws and never fails the request that asked for it; its log lines name the machine and the
+ * outcome, never a project or a path.
  */
 
 import { SshConnectionError, type RemoteCommand, type RemoteCommandOptions, type RemoteCommandResult } from "../devmachine/connection.js";
@@ -38,7 +40,15 @@ import {
   parseScanProjectsOutput,
   type ProjectScan
 } from "./project-command.js";
-import { LIST_PROJECTS_MAX_OUTPUT_BYTES, admissiblePath, buildListProjectsCommand, parseListProjectsOutput, type ProjectEntry } from "./session-command.js";
+import {
+  LIST_PROJECTS_MAX_OUTPUT_BYTES,
+  PROJECT_NAME_RE,
+  admissiblePath,
+  buildListProjectsCommand,
+  parseListProjectsOutput,
+  segmentsUnderRoot,
+  type ProjectEntry
+} from "./session-command.js";
 import { MACHINE_KEY_RE, projectsRootFor, type ConsoleSettingsResult } from "./settings.js";
 import type { SqliteConsoleStore } from "./store.js";
 
@@ -209,10 +219,17 @@ export function createDirectoryRefresher(
 
     const oldRoot = deps.settings.ok ? projectsRootFor(deps.settings.settings, machine) : undefined;
     let notMoved: readonly { readonly name: string; readonly path: string }[] = [];
+    let notMovedLeftOut = 0;
     if (oldRoot !== undefined) {
       const old = await readOldRootFolders(account.conn, oldRoot, deps);
-      if (old.ok) notMoved = old.folders.map((f) => ({ name: f.name, path: f.path }));
-      else writeLog(log, "warn", { event: "console.directory_old_list_failed", machine }, "console directory: the old projects root could not be listed");
+      if (old.ok) {
+        // The old list goes two levels deep and holds a parent folder to no name rule (the page shows the last name
+        // only). This file shows the whole path to other sessions, so every part below the root must be a listable
+        // name; a folder that fails is counted, and no word of its path is written (TM-030).
+        const listable = old.folders.filter((f) => segmentsUnderRoot(oldRoot, f.path)?.every((part) => PROJECT_NAME_RE.test(part)) === true);
+        notMoved = listable.map((f) => ({ name: f.name, path: f.path }));
+        notMovedLeftOut = old.folders.length - listable.length;
+      } else writeLog(log, "warn", { event: "console.directory_old_list_failed", machine }, "console directory: the old projects root could not be listed");
     }
 
     // Every session Pantheon has seen there, not the newest 500 the list shows: an old project's last session counts.
@@ -241,7 +258,7 @@ export function createDirectoryRefresher(
       }
     }
 
-    const text = renderProjectsDirectory({ generatedAt: deps.now(), user: account.user, machine, ready, notSetUp, notMoved });
+    const text = renderProjectsDirectory({ generatedAt: deps.now(), user: account.user, machine, ready, notSetUp, notMoved, notMovedLeftOut });
     const command = buildWriteDirectoryCommand(account.aiUsersRoot, Buffer.from(text, "utf8").toString("base64"));
     const result = await deps.exec(account.conn.target, account.conn.handle, command, WRITE_EXEC);
     const report = parseProjectScriptOutput(result.stdout, result.code);
